@@ -1,0 +1,6 @@
+{
+  "name": "Auvalys Studio",
+  "description": "Pemutar musik mobile-first dengan sintesis Web Audio API, equalizer 5-band, lirik tersinkron, Dynamic Island, dan penyimpanan lokal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
