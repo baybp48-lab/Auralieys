@@ -4,9 +4,7 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
-    "androidScheme": "https",
-    "url": "https://ais-pre-i3fk3nhowpftwmyy4sk7y2-409187286390.asia-east1.run.app",
-    "cleartext": false
+    "androidScheme": "https"
   },
   "android": {
     "allowMixedContent": true,
