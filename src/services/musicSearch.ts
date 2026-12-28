@@ -179,6 +179,7 @@ export interface FullTrackResolution {
 
 const fullAudioCache = new Map<string, FullTrackResolution | null>();
 const inflightFullAudio = new Map<string, Promise<FullTrackResolution | null>>();
+const API_BASE = 'https://auvalys-studio.ai.studio';
 
 export async function resolveFullTrackAudio(track: Track): Promise<FullTrackResolution | null> {
   if (!track.title) return null;
@@ -211,7 +212,8 @@ export async function resolveFullTrackAudio(track: Track): Promise<FullTrackReso
         artist: track.artist,
         duration: String(track.duration || 0),
       });
-      const res = await fetch(`/api/full-audio/resolve?${qs.toString()}`);
+      const res = await fetch(`${API_BASE}/api/full-audio/resolve?${qs.toString()}`);
+
       if (!res.ok) {
         fullAudioCache.set(key, null);
         return null;
@@ -226,7 +228,8 @@ export async function resolveFullTrackAudio(track: Track): Promise<FullTrackReso
       };
       if (data.found && data.streamUrl) {
         const result: FullTrackResolution = {
-          streamUrl: data.streamUrl,
+          streamUrl: data.streamUrl.startsWith('/api/') ? `${API_BASE}${data.streamUrl}` : data.streamUrl,
+
           duration: data.duration || track.duration || 180,
           source: data.source || 'full',
           isHls: Boolean(data.isHls),
