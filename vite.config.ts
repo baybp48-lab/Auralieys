@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Auvalys Studio',
-          short_name: 'Auvalys',
+          name: 'Zynova',
+          short_name: 'Zynova',
           description:
             'Pemutar musik studio dengan Web Audio DSP, efek DJ live, lirik tersinkron, dan mode offline.',
           theme_color: '#0a0a0c',
@@ -55,9 +55,17 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/aistudio/**', '**/Screenshot_*', '**/*.map'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//, /\.[a-z0-9]{2,6}$/i],
           runtimeCaching: [
+            {
+              urlPattern: /\/api\//i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -89,8 +97,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -115,7 +122,15 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

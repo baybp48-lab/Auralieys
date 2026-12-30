@@ -89,10 +89,14 @@ export interface Track {
   lyrics: LyricLine[];
   audioUrl?: string;
   previewUrl?: string;
+  videoUrl?: string;
+  embedUrl?: string;
+  mediaViewMode?: 'image' | 'video';
   isPreviewOnly?: boolean;
   fullResolved?: boolean;
   isCustom?: boolean;
   isAiGenerated?: boolean;
+  isYouTubeMusic?: boolean;
 }
 
 export interface Playlist {
@@ -102,11 +106,16 @@ export interface Playlist {
   pinned: boolean;
   isFav?: boolean;
   trackIds: string[];
-  // Real Spotify integration
+  seedQuery?: string;
+  seedQueries?: string[];
+  targetCount?: number;
+  // Real Spotify / External link integration
   spotifyUrl?: string;
   spotifyEmbedUrl?: string;
   spotifyType?: 'playlist' | 'album' | 'track' | 'artist';
   cover?: string;
+  author?: string;
+  subtitle?: string;
 }
 
 export interface AudioFxSettings {
@@ -163,6 +172,7 @@ export interface StudioSettings extends AudioFxSettings {
   karaokeMode: boolean; // Center-channel vocal reducer
   panBalance: number; // -1 to 1 stereo L/R balance
   smoothPauseFade: boolean;
+  fxBypass?: boolean; // True DSP bypass: disconnects EQ/reverb/filters/karaoke nodes
   ambientRain: number; // 0 to 100
   ambientVinyl: number; // 0 to 100
   ambientCafe: number; // 0 to 100
@@ -212,6 +222,7 @@ export interface StudioSettings extends AudioFxSettings {
   pPreload: boolean;
   pVideoRes: string;
 
+  autoCacheOffline?: boolean;
   profileName: string;
   profileHandle: string;
   pinHash: string;

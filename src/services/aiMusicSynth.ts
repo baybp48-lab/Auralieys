@@ -1,5 +1,8 @@
 import { createCoverDataUri } from '../data';
 import { LyricLine, Track } from '../types';
+import { apiUrl } from './apiConfig';
+
+export type AiVocalVoice = 'Kore' | 'Puck' | 'Zephyr' | 'Charon' | 'Fenrir' | 'none';
 
 export interface AiSongSpec {
   title: string;
@@ -14,6 +17,97 @@ export interface AiSongSpec {
   c1: string;
   c2: string;
   lyrics: LyricLine[];
+}
+
+interface VocalSectionPayload {
+  lineIndices: number[];
+  startT: number;
+  audioBase64: string;
+  mimeType: string;
+  model?: string;
+}
+
+interface DecodedVocalClip {
+  buffer: AudioBuffer;
+  startSec: number;
+  playbackRate: number;
+  durationSec: number;
+  lineIndices: number[];
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const clean = base64.includes(',') ? base64.split(',').pop() || '' : base64;
+  const binary = atob(clean.trim());
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 55000
+): Promise<{ ok: boolean; status: number; data: T & { error?: string } }> {
+  const candidates = url.includes('/api/') && !url.startsWith('/api/')
+    ? [url, url.slice(url.indexOf('/api/'))]
+    : [url];
+
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const targetUrl = candidates[Math.min(attempt, candidates.length - 1)];
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(targetUrl, { ...init, signal: controller.signal });
+      const raw = await res.text();
+      const trimmed = raw.trim();
+      const looksHtml =
+        trimmed.toLowerCase().startsWith('<!doctype') || trimmed.toLowerCase().startsWith('<html');
+      if (looksHtml) {
+        lastErr = new Error('Layanan AI belum terhubung ke server backend.');
+        if (attempt === 0) {
+          await new Promise((r) => window.setTimeout(r, 600));
+          continue;
+        }
+        return {
+          ok: false,
+          status: 502,
+          data: { error: 'Layanan AI belum terhubung ke server backend.' } as T & { error?: string },
+        };
+      }
+      let parsed: Record<string, unknown> = {};
+      if (trimmed.startsWith('{') || (res.headers.get('content-type') || '').includes('application/json')) {
+        try {
+          parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+      }
+      if (!res.ok && res.status >= 500 && attempt === 0) {
+        await new Promise((r) => window.setTimeout(r, 700));
+        continue;
+      }
+      return {
+        ok: res.ok,
+        status: res.status,
+        data: parsed as T & { error?: string },
+      };
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      if (attempt === 0) {
+        await new Promise((r) => window.setTimeout(r, 700));
+        continue;
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Gagal menghubungi server AI.');
 }
 
 function semiRatio(semi: number): number {
@@ -88,14 +182,95 @@ function extractWaveformPeaks(buffer: AudioBuffer, bars = 42): number[] {
 
 export async function renderAiSongToWav(
   rawSpec: AiSongSpec,
-  durationSec = 45
-): Promise<{ blob: Blob; wavUrl: string; duration: number; peakBars: number[] }> {
+  durationSec = 45,
+  vocalSections: VocalSectionPayload[] = []
+): Promise<{
+  blob: Blob;
+  wavUrl: string;
+  duration: number;
+  peakBars: number[];
+  syncedLyrics: LyricLine[];
+  hasVocals: boolean;
+}> {
   const sampleRate = 44100;
-  const dur = Math.min(90, Math.max(30, Math.round(durationSec)));
+  let dur = Math.min(90, Math.max(30, Math.round(durationSec)));
   const OfflineCtx =
     window.OfflineAudioContext ||
     (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext })
       .webkitOfflineAudioContext;
+
+  // Decode vocal WAV clips first so we know exact vocal lengths and can extend song slightly if needed
+  const decoderCtx = new OfflineCtx(1, 1, sampleRate);
+  const decodedClips: DecodedVocalClip[] = [];
+
+  if (vocalSections.length > 0) {
+    const rawDecoded: Array<{ buffer: AudioBuffer; lineIndices: number[] }> = [];
+    for (const sec of vocalSections) {
+      if (!sec.audioBase64) continue;
+      try {
+        const ab = base64ToArrayBuffer(sec.audioBase64);
+        const buf = await decoderCtx.decodeAudioData(ab);
+        if (buf.duration > 0.2) {
+          rawDecoded.push({ buffer: buf, lineIndices: sec.lineIndices || [] });
+        }
+      } catch {
+        // Skip invalid clip cleanly
+      }
+    }
+
+    if (rawDecoded.length > 0) {
+      const gapSec = 2.0;
+      const introSec = 1.8;
+      const outroSec = 2.6;
+      const totalRawDur = rawDecoded.reduce((sum, item) => sum + item.buffer.duration, 0);
+      const totalGaps = Math.max(0, rawDecoded.length - 1) * gapSec;
+      const maxAllowedDur = 90;
+      // Fit song length gracefully (up to 90s) and mildly speed up only if total vocals exceed 90s
+      const availableVocalBudget = maxAllowedDur - introSec - outroSec - totalGaps;
+      const globalRate =
+        totalRawDur > availableVocalBudget
+          ? Math.min(1.22, totalRawDur / Math.max(12, availableVocalBudget))
+          : 1.0;
+
+      let cursorSec = introSec;
+      for (const item of rawDecoded) {
+        const placedDur = item.buffer.duration / globalRate;
+        if (cursorSec + 0.5 >= maxAllowedDur - 1) break;
+        decodedClips.push({
+          buffer: item.buffer,
+          startSec: cursorSec,
+          playbackRate: globalRate,
+          durationSec: Math.min(placedDur, maxAllowedDur - cursorSec - 0.5),
+          lineIndices: item.lineIndices,
+        });
+        cursorSec += placedDur + gapSec;
+      }
+
+      if (decodedClips.length > 0) {
+        const lastClip = decodedClips[decodedClips.length - 1];
+        const requiredDur = Math.ceil(lastClip.startSec + lastClip.durationSec + outroSec);
+        dur = Math.min(maxAllowedDur, Math.max(dur, requiredDur));
+      }
+    }
+  }
+
+  // Re-align lyrics timestamps cleanly to actual vocal sections when vocals exist
+  const syncedLyrics: LyricLine[] = rawSpec.lyrics.map((l) => ({ ...l }));
+  if (decodedClips.length > 0) {
+    for (const clip of decodedClips) {
+      const idxs = clip.lineIndices.filter((i) => i >= 0 && i < syncedLyrics.length);
+      if (idxs.length > 0) {
+        const step = clip.durationSec / idxs.length;
+        idxs.forEach((lineIdx, pos) => {
+          syncedLyrics[lineIdx] = {
+            ...syncedLyrics[lineIdx],
+            t: Math.round((clip.startSec + pos * step) * 10) / 10,
+          };
+        });
+      }
+    }
+    syncedLyrics.sort((a, b) => a.t - b.t);
+  }
 
   const ctx = new OfflineCtx(2, sampleRate * dur, sampleRate);
 
@@ -112,9 +287,21 @@ export async function renderAiSongToWav(
   const stepDur = 60 / bpm / 4; // 16th-note resolution!
   const totalSteps = Math.floor((dur - 1.5) / stepDur);
 
+  const hasVocals = decodedClips.length > 0;
+
   // Master bus: compressor + stereo delay + limiter
   const musicBus = ctx.createGain();
-  musicBus.gain.value = 0.85;
+  musicBus.gain.setValueAtTime(hasVocals ? 0.72 : 0.85, 0);
+
+  // Duck instrumental gently while the AI singer is performing so vocals are front-and-center
+  if (hasVocals) {
+    for (const clip of decodedClips) {
+      const s = Math.max(0.1, clip.startSec - 0.15);
+      const e = Math.min(dur - 0.2, clip.startSec + clip.durationSec + 0.15);
+      musicBus.gain.setTargetAtTime(0.48, s, 0.12);
+      musicBus.gain.setTargetAtTime(0.76, e, 0.28);
+    }
+  }
 
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -14;
@@ -337,7 +524,7 @@ export async function renderAiSongToWav(
         lp.frequency.exponentialRampToValueAtTime(900, t + stepDur * 2.2);
 
         g.gain.setValueAtTime(0.001, t);
-        g.gain.exponentialRampToValueAtTime(0.22 * fadeOutMult, t + 0.015);
+        g.gain.exponentialRampToValueAtTime((hasVocals ? 0.11 : 0.22) * fadeOutMult, t + 0.015);
         g.gain.exponentialRampToValueAtTime(0.001, t + stepDur * 2.4);
 
         osc.connect(lp);
@@ -349,12 +536,68 @@ export async function renderAiSongToWav(
     }
   }
 
+  // 8. Real AI Singing/Vocal Track (Gemini TTS) with studio EQ & gentle stereo echo
+  if (hasVocals) {
+    const vocalBus = ctx.createGain();
+    vocalBus.gain.value = 1.25;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 115;
+
+    const warm = ctx.createBiquadFilter();
+    warm.type = 'peaking';
+    warm.frequency.value = 240;
+    warm.Q.value = 1.0;
+    warm.gain.value = 2.0;
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 3200;
+    presence.Q.value = 1.2;
+    presence.gain.value = 3.8;
+
+    const vDelay = ctx.createDelay(0.6);
+    vDelay.delayTime.value = 0.22;
+    const vDelayFilter = ctx.createBiquadFilter();
+    vDelayFilter.type = 'lowpass';
+    vDelayFilter.frequency.value = 2900;
+    const vDelayWet = ctx.createGain();
+    vDelayWet.gain.value = 0.17;
+
+    vocalBus.connect(hp);
+    hp.connect(warm);
+    warm.connect(presence);
+    presence.connect(comp);
+    presence.connect(vDelay);
+    vDelay.connect(vDelayFilter);
+    vDelayFilter.connect(vDelayWet);
+    vDelayWet.connect(comp);
+
+    for (const clip of decodedClips) {
+      const src = ctx.createBufferSource();
+      src.buffer = clip.buffer;
+      src.playbackRate.setValueAtTime(clip.playbackRate, clip.startSec);
+
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.001, clip.startSec);
+      cg.gain.linearRampToValueAtTime(1.0, clip.startSec + 0.08);
+      const endSec = Math.min(dur - 0.15, clip.startSec + clip.durationSec);
+      cg.gain.setValueAtTime(1.0, Math.max(clip.startSec + 0.1, endSec - 0.18));
+      cg.gain.linearRampToValueAtTime(0.001, endSec);
+
+      src.connect(cg);
+      cg.connect(vocalBus);
+      src.start(clip.startSec);
+    }
+  }
+
   const rendered = await ctx.startRendering();
   const blob = encodeWavFromAudioBuffer(rendered);
   const wavUrl = URL.createObjectURL(blob);
   const peakBars = extractWaveformPeaks(rendered);
 
-  return { blob, wavUrl, duration: dur, peakBars };
+  return { blob, wavUrl, duration: dur, peakBars, syncedLyrics, hasVocals };
 }
 
 export async function composeAndSynthesizeAiSong(params: {
@@ -364,21 +607,45 @@ export async function composeAndSynthesizeAiSong(params: {
   tempoMode: 'pelan' | 'sedang' | 'cepat';
   durationSec: number;
   artistName: string;
-}): Promise<{ track: Track; spec: AiSongSpec; wavBlob: Blob; peakBars: number[] }> {
-  const res = await fetch('/api/ai/compose-song', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
+  vocalVoice?: AiVocalVoice;
+  onPhase?: (phase: 'composing' | 'vocals' | 'rendering') => void;
+}): Promise<{
+  track: Track;
+  spec: AiSongSpec;
+  wavBlob: Blob;
+  peakBars: number[];
+  hasVocals: boolean;
+  vocalWarning?: string;
+}> {
+  params.onPhase?.('composing');
+  let res;
+  try {
+    res = await fetchJsonWithTimeout<Partial<AiSongSpec>>(
+      apiUrl('/api/ai/compose-song'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+      55000
+    );
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    throw new Error(
+      isAbort
+        ? 'Waktu tunggu pembuatan lagu AI habis. Coba lagi ya.'
+        : 'Tidak dapat terhubung ke Studio Lagu AI.'
+    );
+  }
 
-  const data = (await res.json()) as Partial<AiSongSpec> & { error?: string };
+  const data = res.data;
   if (!res.ok) {
-    throw new Error(data.error || 'Gagal membuat lagu dengan Auralieys AI.');
+    throw new Error(data.error || 'Gagal membuat lagu dengan Zynova AI.');
   }
 
   const spec: AiSongSpec = {
-    title: String(data.title || 'Melodi Auralieys'),
-    artist: String(data.artist || params.artistName || 'Auralieys AI'),
+    title: String(data.title || 'Melodi Zynova'),
+    artist: String(data.artist || params.artistName || 'Zynova AI'),
     mood: String(data.mood || params.genre || 'AI Studio'),
     bpm: Number(data.bpm) || 108,
     rootHz: Number(data.rootHz) || 220,
@@ -413,18 +680,53 @@ export async function composeAndSynthesizeAiSong(params: {
             .filter((l) => Boolean(l.text))
             .sort((a, b) => a.t - b.t)
         : [
-            { t: 1, text: String(data.title || 'Melodi Auralieys') },
-            { t: 10, text: `Karya orisinal bersama ${params.artistName || 'Auralieys AI'}` },
+            { t: 1, text: String(data.title || 'Melodi Zynova') },
+            { t: 10, text: `Karya orisinal bersama ${params.artistName || 'Zynova AI'}` },
           ],
   };
 
-  const rendered = await renderAiSongToWav(spec, params.durationSec);
+  let vocalSections: VocalSectionPayload[] = [];
+  let vocalWarning: string | undefined;
+
+  if (params.vocalVoice && params.vocalVoice !== 'none') {
+    params.onPhase?.('vocals');
+    try {
+      const vRes = await fetchJsonWithTimeout<{ sections?: VocalSectionPayload[] }>(
+        apiUrl('/api/ai/vocal-tts'),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            lyrics: spec.lyrics,
+            voice: params.vocalVoice,
+            genre: params.genre,
+            mood: params.mood,
+            tempoMode: params.tempoMode,
+          }),
+        },
+        45000
+      );
+      const vData = vRes.data;
+      if (!vRes.ok) {
+        vocalWarning = vData.error || 'Vokal AI sementara gagal dibuat; hanya musik instrumen.';
+      } else if (Array.isArray(vData.sections) && vData.sections.length > 0) {
+        vocalSections = vData.sections;
+      } else {
+        vocalWarning = 'Server tidak mengembalikan audio vokal; lagu dibuat sebagai instrumen.';
+      }
+    } catch {
+      vocalWarning = 'Koneksi vokal AI terputus atau timeout; lagu dibuat sebagai instrumen.';
+    }
+  }
+
+  params.onPhase?.('rendering');
+  const rendered = await renderAiSongToWav(spec, params.durationSec, vocalSections);
 
   const track: Track = {
     id: `ai-song-${Date.now()}`,
     title: spec.title,
     artist: spec.artist,
-    mood: `${spec.mood} · AI`,
+    mood: `${spec.mood} · ${rendered.hasVocals ? 'Vokal AI' : 'AI'}`,
     duration: rendered.duration,
     c1: spec.c1,
     c2: spec.c2,
@@ -442,8 +744,15 @@ export async function composeAndSynthesizeAiSong(params: {
       scale: spec.scaleSemis,
       wave: spec.leadTimbre === 'synth' ? 'sawtooth' : 'triangle',
     },
-    lyrics: spec.lyrics,
+    lyrics: rendered.syncedLyrics,
   };
 
-  return { track, spec, wavBlob: rendered.blob, peakBars: rendered.peakBars };
+  return {
+    track,
+    spec: { ...spec, lyrics: rendered.syncedLyrics },
+    wavBlob: rendered.blob,
+    peakBars: rendered.peakBars,
+    hasVocals: rendered.hasVocals,
+    vocalWarning,
+  };
 }

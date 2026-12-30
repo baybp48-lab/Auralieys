@@ -109,7 +109,7 @@ export async function downloadLyricCardPng(
     // Bottom brand footer
     ctx.fillStyle = '#1ed760';
     ctx.font = 'bold 28px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText('AURALIEYS STUDIO', 128, H - 175);
+    ctx.fillText('ZYNOVA STUDIO', 128, H - 175);
 
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
     ctx.font = '600 24px -apple-system, BlinkMacSystemFont, sans-serif';
@@ -121,7 +121,7 @@ export async function downloadLyricCardPng(
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `auralieys-lirik-${track.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+    a.download = `zynova-lirik-${track.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();

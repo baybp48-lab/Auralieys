@@ -1,0 +1,75 @@
+import fs from 'fs';
+import path from 'path';
+
+const rootDir = process.cwd();
+const androidDir = path.join(rootDir, 'android');
+const javaPkgDir = path.join(androidDir, 'app/src/main/java/com/zynova/studio');
+const manifestPath = path.join(androidDir, 'app/src/main/AndroidManifest.xml');
+const mainActivityPath = path.join(javaPkgDir, 'MainActivity.java');
+
+if (!fs.existsSync(androidDir)) {
+  console.error('android/ directory not found. Run `npx cap add android` first.');
+  process.exit(1);
+}
+
+fs.mkdirSync(javaPkgDir, { recursive: true });
+
+// 1. Copy native Dynamic Island plugin & foreground overlay service
+for (const file of ['DynamicIslandOverlayService.java', 'DynamicIslandPlugin.java']) {
+  const src = path.join(rootDir, 'android-overlay', file);
+  const dst = path.join(javaPkgDir, file);
+  fs.copyFileSync(src, dst);
+  console.log(`Copied ${file} -> ${dst}`);
+}
+
+// 2. Patch MainActivity.java to register DynamicIslandPlugin
+if (fs.existsSync(mainActivityPath)) {
+  let java = fs.readFileSync(mainActivityPath, 'utf8');
+  if (!java.includes('DynamicIslandPlugin')) {
+    if (!java.includes('import android.os.Bundle;')) {
+      java = java.replace(
+        'import com.getcapacitor.BridgeActivity;',
+        'import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;'
+      );
+    }
+    java = java.replace(
+      /public class MainActivity extends BridgeActivity\s*\{\s*\}/,
+      `public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(DynamicIslandPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}`
+    );
+    fs.writeFileSync(mainActivityPath, java, 'utf8');
+    console.log('Patched MainActivity.java with registerPlugin(DynamicIslandPlugin.class)');
+  }
+}
+
+// 3. Patch AndroidManifest.xml with overlay + foreground service permissions and service entry
+if (fs.existsSync(manifestPath)) {
+  let xml = fs.readFileSync(manifestPath, 'utf8');
+  const perms = [
+    '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+  ];
+  for (const perm of perms) {
+    if (!xml.includes(perm)) {
+      xml = xml.replace('</manifest>', `    ${perm}\n</manifest>`);
+    }
+  }
+  if (!xml.includes('DynamicIslandOverlayService')) {
+    const serviceBlock = `        <service
+            android:name=".DynamicIslandOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />\n`;
+    xml = xml.replace('</application>', `${serviceBlock}    </application>`);
+  }
+  fs.writeFileSync(manifestPath, xml, 'utf8');
+  console.log('Patched AndroidManifest.xml with overlay permissions & DynamicIslandOverlayService');
+}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   ChevronLeft,
   ChevronRight,
@@ -47,13 +48,28 @@ import {
   Moon,
   Wand2,
   BookmarkPlus,
+  Video,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
 import { formatTime, SOUND_STYLES } from '../data';
-import { DISCOVERY_GENRES, searchOnlineSongs } from '../services/musicSearch';
+import {
+  DISCOVERY_GENRES,
+  fetchSoundFreelyLofiTracks,
+  searchOnlineSongs,
+  searchYouTubeMusic,
+} from '../services/musicSearch';
 import { formatBytes, OfflineTrackMeta } from '../services/offlineStore';
+import {
+  checkOverlayPermission,
+  isFloatingPipActive,
+  isFloatingPipSupported,
+  isNativeOverlaySupported,
+  requestOverlayPermission,
+  toggleFloatingPipIsland,
+} from '../services/dynamicIslandBridge';
 import { AtmosphereTheme, PlayerState, Playlist, SoundStyleId, StudioSettings, SubPage, Track } from '../types';
 import { CoverCollage, ToggleSwitch, WaveformDots } from './SharedUI';
+import { GoogleAuthCard } from './GoogleAuthCard';
 
 interface SettingsPagesProps {
   subPage: SubPage;
@@ -80,9 +96,12 @@ interface SettingsPagesProps {
   onImportJson: () => void;
   onOpenFxTab: () => void;
   onPlayTrack: (trackId: string, source?: string) => void;
+  onPlayShelfTrack?: (track: Track, shelfTracks: Track[], categoryLabel: string) => void;
   onPlayOnlineTrack: (track: Track, saveToLibrary?: boolean) => void;
   onSaveOnlineTrack: (track: Track) => void;
   onPlayPlaylist: (pl: Playlist, shuffle: boolean) => void;
+  onPlayPlaylistNext: (pl: Playlist) => void;
+  onAddPlaylistToQueue: (pl: Playlist) => void;
   onOpenPlaylist: (id: string) => void;
   onOpenPlaylistMenu: (id: string) => void;
   onDeletePlaylist: (id: string) => void;
@@ -102,6 +121,8 @@ interface SettingsPagesProps {
   onClearSearchHistory: () => void;
   onRecordSearchHistory: (q: string) => void;
   onDownloadOffline: (track: Track) => void;
+  onDownloadAllPlaylist?: (pl: Playlist, overrideTracks?: Track[]) => void;
+  bulkDownloadState?: { playlistId: string; done: number; total: number } | null;
   onRemoveOffline: (trackId: string) => void;
   onExportOfflineFile: (trackId: string) => void;
   onPlayOfflineTrack: (meta: OfflineTrackMeta) => void;
@@ -111,6 +132,12 @@ interface SettingsPagesProps {
   onOpenAi: () => void;
   onOpenSongStudio: () => void;
   onSaveSmartPlaylist: (name: string, trackIds: string[]) => void;
+  authUser: User | null;
+  authLoading: boolean;
+  cloudSyncing: boolean;
+  onGoogleSignIn: () => void;
+  onGoogleSignOut: () => void;
+  onSyncCloudNow: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -183,9 +210,12 @@ export function SettingsPages({
   onImportJson,
   onOpenFxTab,
   onPlayTrack,
+  onPlayShelfTrack,
   onPlayOnlineTrack,
   onSaveOnlineTrack,
   onPlayPlaylist,
+  onPlayPlaylistNext,
+  onAddPlaylistToQueue,
   onOpenPlaylist,
   onOpenPlaylistMenu,
   onDeletePlaylist,
@@ -205,6 +235,8 @@ export function SettingsPages({
   onClearSearchHistory,
   onRecordSearchHistory,
   onDownloadOffline,
+  onDownloadAllPlaylist,
+  bulkDownloadState,
   onRemoveOffline,
   onExportOfflineFile,
   onPlayOfflineTrack,
@@ -214,16 +246,32 @@ export function SettingsPages({
   onOpenAi,
   onOpenSongStudio,
   onSaveSmartPlaylist,
+  authUser,
+  authLoading,
+  cloudSyncing,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onSyncCloudNow,
   onToast,
 }: SettingsPagesProps) {
   const [setSearch, setSetSearch] = useState('');
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchSoundExpanded, setSearchSoundExpanded] = useState(true);
   const [plSearch, setPlSearch] = useState('');
+  const [plSort, setPlSort] = useState<'order' | 'title' | 'artist'>('order');
+  const [plVisibleCount, setPlVisibleCount] = useState(80);
   const [showSpotifyEmbed, setShowSpotifyEmbed] = useState(false);
+  const [searchSource, setSearchSource] = useState<'all' | 'audio' | 'youtube' | 'soundfreely'>('all');
   const [onlineResults, setOnlineResults] = useState<Track[]>([]);
   const [onlineLoading, setOnlineLoading] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [ytResults, setYtResults] = useState<Track[]>([]);
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytError, setYtError] = useState<string | null>(null);
+  const [sfResults, setSfResults] = useState<Track[]>([]);
+  const [sfLoading, setSfLoading] = useState(false);
+  const [sfError, setSfError] = useState<string | null>(null);
+  const [sfPlaybackExpanded, setSfPlaybackExpanded] = useState(false);
   const [lastSearchedQuery, setLastSearchedQuery] = useState('');
   const [benchText, setBenchText] = useState('Terakhir: cocok Seimbang, 60 fps');
 
@@ -231,36 +279,125 @@ export function SettingsPages({
   const downloadingSet = new Set(downloadingIds);
   const totalOfflineBytes = offlineList.reduce((acc, o) => acc + (o.sizeBytes || 0), 0);
 
+  const [overlayGranted, setOverlayGranted] = useState(false);
+  const [pipActive, setPipActive] = useState(false);
+  const nativeOverlayAvailable = isNativeOverlaySupported();
+  const pipSupported = isFloatingPipSupported();
+
+  useEffect(() => {
+    if (subPage !== 'island') return;
+    setPipActive(isFloatingPipActive());
+    if (!nativeOverlayAvailable) return;
+    checkOverlayPermission().then(setOverlayGranted).catch(() => {});
+    const onFocus = () => {
+      checkOverlayPermission().then(setOverlayGranted).catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [subPage, nativeOverlayAvailable]);
+
   useEffect(() => {
     setPlSearch('');
+    setPlSort('order');
+    setPlVisibleCount(80);
     setShowSpotifyEmbed(false);
   }, [selectedPlaylistId]);
 
-  const runOnlineSearch = useCallback(async (query: string) => {
-    const q = query.trim();
-    if (!q) {
-      setOnlineResults([]);
-      setOnlineError(null);
-      setLastSearchedQuery('');
-      return;
-    }
-    setOnlineLoading(true);
-    setOnlineError(null);
-    setLastSearchedQuery(q);
-    onRecordSearchHistory(q);
+  const loadSoundFreelyTestTracks = useCallback(async () => {
+    setSfLoading(true);
+    setSfError(null);
     try {
-      const results = await searchOnlineSongs(q, 24);
-      setOnlineResults(results);
+      const results = await fetchSoundFreelyLofiTracks('lofi', 5);
+      setSfResults(results);
       if (results.length === 0) {
-        setOnlineError(`Tidak ada lagu online untuk "${q}". Coba kata kunci lain.`);
+        setSfError('Tidak ada track uji coba SoundFreely ditemukan.');
       }
+      return results;
     } catch {
-      setOnlineResults([]);
-      setOnlineError('Gagal memuat lagu online. Cek koneksi internet lalu coba lagi.');
+      setSfError('Gagal memuat sumber audio SoundFreely. Cek koneksi internet.');
+      return [] as Track[];
     } finally {
-      setOnlineLoading(false);
+      setSfLoading(false);
     }
-  }, [onRecordSearchHistory]);
+  }, []);
+
+  const runOnlineSearch = useCallback(
+    async (query: string, sourceOverride?: 'all' | 'audio' | 'youtube' | 'soundfreely') => {
+      const q = query.trim();
+      const mode = sourceOverride ?? searchSource;
+      if (mode === 'soundfreely') {
+        await loadSoundFreelyTestTracks();
+        return;
+      }
+      if (!q) {
+        setOnlineResults([]);
+        setOnlineError(null);
+        setYtResults([]);
+        setYtError(null);
+        setLastSearchedQuery('');
+        return;
+      }
+      setLastSearchedQuery(q);
+      onRecordSearchHistory(q);
+
+      const needAudio = mode === 'all' || mode === 'audio';
+      const needYt = mode === 'all' || mode === 'youtube';
+      const needSf = mode === 'all' && /\b(lofi|lo-fi|soundfreely|uji|test|mp3)\b/i.test(q);
+
+      const jobs: Promise<void>[] = [];
+
+      if (needAudio) {
+        setOnlineLoading(true);
+        setOnlineError(null);
+        jobs.push(
+          searchOnlineSongs(q, 24)
+            .then((results) => {
+              setOnlineResults(results);
+              if (results.length === 0) {
+                setOnlineError(`Tidak ada lagu online untuk "${q}". Coba kata kunci lain.`);
+              }
+            })
+            .catch(() => {
+              setOnlineResults([]);
+              setOnlineError('Gagal memuat lagu online. Cek koneksi internet lalu coba lagi.');
+            })
+            .finally(() => setOnlineLoading(false))
+        );
+      } else {
+        setOnlineLoading(false);
+        setOnlineError(null);
+      }
+
+      if (needYt) {
+        setYtLoading(true);
+        setYtError(null);
+        jobs.push(
+          searchYouTubeMusic(q, 12)
+            .then((results) => {
+              setYtResults(results);
+              if (results.length === 0) {
+                setYtError(`Tidak ada video YouTube Music untuk "${q}".`);
+              }
+            })
+            .catch(() => {
+              setYtResults([]);
+              setYtError('Gagal memuat hasil YouTube Music. Coba lagi sebentar.');
+            })
+            .finally(() => setYtLoading(false))
+        );
+      } else {
+        setYtLoading(false);
+        setYtError(null);
+      }
+
+      if (needSf) {
+        jobs.push(loadSoundFreelyTestTracks().then(() => {}));
+      }
+
+      await Promise.all(jobs);
+    },
+    [loadSoundFreelyTestTracks, onRecordSearchHistory, searchSource]
+  );
 
   // Auto-trigger search when opened with a seed query from HomeTab (genre card or inline search button)
   useEffect(() => {
@@ -279,6 +416,8 @@ export function SettingsPages({
     if (!q) {
       setOnlineResults([]);
       setOnlineError(null);
+      setYtResults([]);
+      setYtError(null);
       setLastSearchedQuery('');
       return;
     }
@@ -348,23 +487,103 @@ export function SettingsPages({
   ];
   const perfCount = perfChecks.filter(Boolean).length;
 
-  // D. PENGATURAN (Redesigned Aesthetic Auvalys Liquid Glass)
+  // D. PENGATURAN (Redesigned Aesthetic Zynova Liquid Glass)
   if (subPage === 'settings') {
     const q = setSearch.trim().toLowerCase();
     const show = (key: string) => !q || key.toLowerCase().includes(q);
+
+    const SettingsRow = ({
+      icon: Icon,
+      iconTone,
+      title,
+      subtitle,
+      value,
+      onClick,
+      danger = false,
+    }: {
+      icon: typeof Headphones;
+      iconTone: string;
+      title: string;
+      subtitle: string;
+      value?: string;
+      onClick: () => void;
+      danger?: boolean;
+    }) => (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`tap-press w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left cursor-pointer transition-colors ${
+          danger ? 'hover:bg-red-500/10' : 'hover:bg-white/[0.035]'
+        }`}
+      >
+        <div className="flex items-center gap-3.5 min-w-0">
+          <span
+            className={`w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0 ${iconTone}`}
+          >
+            <Icon className="w-[17px] h-[17px]" />
+          </span>
+          <div className="min-w-0">
+            <div
+              className={`text-[14px] font-semibold leading-tight truncate ${
+                danger ? 'text-red-400' : 'text-[var(--text-primary)]'
+              }`}
+            >
+              {title}
+            </div>
+            <div
+              className={`text-[11.5px] leading-snug truncate mt-0.5 ${
+                danger ? 'text-red-400/70' : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              {subtitle}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {value && (
+            <span className="text-[11.5px] font-medium text-[var(--text-muted)] tabular-nums">
+              {value}
+            </span>
+          )}
+          <ChevronRight
+            className={`w-4 h-4 ${danger ? 'text-red-400/70' : 'text-[var(--text-muted)]'}`}
+          />
+        </div>
+      </button>
+    );
+
+    const hasAudioRows =
+      show('pemutaran kualitas suara kecepatan sleep timer') ||
+      show('equalizer audio fx bass treble') ||
+      show('lirik gaya ukuran lrc');
+    const hasLookRows =
+      show('tampilan tema gelap terang aksen kaca') ||
+      show('dynamic island widget kapsul') ||
+      show('performa fps kaca blur');
+    const hasDataRows =
+      show('spotify youtube link musik playlist') ||
+      show('musik offline unduh download simpan lokal') ||
+      show('ekspor backup json simpan cadangan') ||
+      show('impor restore json pulihkan cadangan') ||
+      show('data penyimpanan cache');
+    const hasMoreRows =
+      show('keamanan pin kunci privasi password lock') ||
+      show('zynova ai asisten chat tanya') ||
+      show('umum bahasa info');
+
     return (
-      <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
+      <section className="page-enter absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura />
-        <Header title="Pengaturan" subtitle="Auvalys Studio · Personalisasi" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
-          {/* Pinned Search in Settings */}
-          <div className="auv-card flex items-center gap-2.5 rounded-full px-3.5 py-2.5">
-            <Search className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+        <Header title="Pengaturan" subtitle="Zynova · Suara & Personalisasi" />
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-2 pb-40 space-y-6">
+          {/* Minimal Search Input */}
+          <div className="flex items-center gap-2.5 rounded-full bg-white/[0.05] border border-white/[0.08] px-4 py-2.5">
+            <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
             <input
               type="text"
               value={setSearch}
               onChange={(e) => setSetSearch(e.target.value)}
-              placeholder="Cari menu pengaturan..."
+              placeholder="Cari pengaturan..."
               className="flex-1 bg-transparent border-none outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
             {setSearch && (
@@ -372,76 +591,90 @@ export function SettingsPages({
                 type="button"
                 onClick={() => setSetSearch('')}
                 aria-label="Hapus pencarian"
-                className="w-5 h-5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+                className="w-5 h-5 rounded-full bg-white/10 text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
             )}
           </div>
 
-          {/* Aesthetic Profile Hero Card */}
+          {/* Refined Profile Card */}
           {show('akun profil nama statistik') && (
-            <div className="relative overflow-hidden rounded-[24px] p-4 border border-white/15 bg-gradient-to-br from-[#14201b] via-[#101319] to-[#1a1524] text-white shadow-[0_18px_40px_rgba(0,0,0,0.38)]">
-              <div className="pointer-events-none absolute -top-12 -right-10 w-36 h-36 rounded-full bg-[#1ed760]/25 blur-3xl" />
-              <div className="pointer-events-none absolute -bottom-10 -left-8 w-28 h-28 rounded-full bg-[#3b82f6]/25 blur-2xl" />
+            <div className="relative overflow-hidden rounded-[24px] p-4 border border-white/[0.09] bg-gradient-to-br from-[#121a17] via-[#0e1015] to-[#14121b] text-white">
+              <div className="pointer-events-none absolute -top-14 -right-10 w-36 h-36 rounded-full bg-[#1ed760]/18 blur-3xl" />
               <div className="relative flex items-center gap-3.5">
                 <button
                   type="button"
                   onClick={onOpenEditProfile}
-                  className="tap-press w-14 h-14 rounded-2xl bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] font-black text-xl flex items-center justify-center shrink-0 shadow-[0_10px_24px_rgba(30,215,96,0.3)] border border-white/25 cursor-pointer"
+                  className="tap-press w-13 h-13 rounded-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] font-black text-lg flex items-center justify-center shrink-0 overflow-hidden cursor-pointer ring-2 ring-white/15"
                   aria-label="Edit profil"
                 >
-                  {(settings.profileName || 'A').trim().charAt(0).toUpperCase()}
+                  {authUser?.photoURL ? (
+                    <img
+                      src={authUser.photoURL}
+                      alt={settings.profileName || 'Zynova User'}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    (settings.profileName || 'Z').trim().charAt(0).toUpperCase()
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={onOpenEditProfile}
                   className="min-w-0 flex-1 text-left cursor-pointer"
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[17px] font-extrabold tracking-tight truncate">
-                      {settings.profileName || 'Auvalys User'}
-                    </span>
-                    <Sparkles className="w-3.5 h-3.5 text-[#1ed760] shrink-0" />
+                  <div className="text-[16.5px] font-bold tracking-tight truncate">
+                    {settings.profileName || 'Zynova User'}
                   </div>
-                  <div className="text-xs text-white/65 truncate">
-                    {settings.profileHandle || '@auvalys'} · Edit profil
+                  <div className="text-[12px] text-white/55 truncate mt-0.5">
+                    {settings.profileHandle || '@zynova'} · Ketuk untuk edit profil
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={onBackupNow}
-                  className="tap-press px-3 py-1.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/20 text-[11px] font-bold text-white cursor-pointer shrink-0 backdrop-blur-md"
+                  className="tap-press px-3 py-1.5 rounded-full bg-white/[0.09] hover:bg-white/[0.15] text-[11.5px] font-semibold text-white cursor-pointer shrink-0"
                 >
-                  Simpan
+                  Cadangkan
                 </button>
               </div>
-              <div className="relative grid grid-cols-3 gap-2 mt-4">
-                <div className="rounded-2xl bg-white/[0.07] border border-white/10 px-3 py-2 text-center backdrop-blur-md">
-                  <div className="text-[15px] font-extrabold tabular-nums">{tracks.length}</div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-white/55">
-                    Lagu
-                  </div>
+
+              {/* Clean Hairline Stats Strip */}
+              <div className="relative grid grid-cols-3 divide-x divide-white/[0.08] mt-4 pt-3.5 border-t border-white/[0.07]">
+                <div className="text-center px-2">
+                  <div className="text-[16px] font-bold tabular-nums">{tracks.length}</div>
+                  <div className="text-[10.5px] text-white/50 mt-0.5">Lagu</div>
                 </div>
-                <div className="rounded-2xl bg-white/[0.07] border border-white/10 px-3 py-2 text-center backdrop-blur-md">
-                  <div className="text-[15px] font-extrabold tabular-nums">{playlists.length}</div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-white/55">
-                    Playlist
-                  </div>
+                <div className="text-center px-2">
+                  <div className="text-[16px] font-bold tabular-nums">{playlists.length}</div>
+                  <div className="text-[10.5px] text-white/50 mt-0.5">Playlist</div>
                 </div>
-                <div className="rounded-2xl bg-white/[0.07] border border-white/10 px-3 py-2 text-center backdrop-blur-md">
-                  <div className="text-[15px] font-extrabold tabular-nums">{state.likes.length}</div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-white/55">
-                    Favorit
-                  </div>
+                <div className="text-center px-2">
+                  <div className="text-[16px] font-bold tabular-nums">{state.likes.length}</div>
+                  <div className="text-[10.5px] text-white/50 mt-0.5">Favorit</div>
                 </div>
               </div>
-              <div className="relative mt-2.5 text-[10.5px] text-white/50 flex items-center justify-between">
-                <span className="truncate">Backup terakhir: {state.lastBackup}</span>
+
+              <div className="relative mt-3.5">
+                <GoogleAuthCard
+                  user={authUser}
+                  authLoading={authLoading}
+                  syncing={cloudSyncing}
+                  onSignIn={onGoogleSignIn}
+                  onSignOut={onGoogleSignOut}
+                  onSyncNow={onSyncCloudNow}
+                  compact
+                />
+              </div>
+
+              <div className="relative mt-2.5 text-[11px] text-white/45 flex items-center justify-between gap-2">
+                <span className="truncate">Cadangan: {state.lastBackup}</span>
                 <button
                   type="button"
                   onClick={onRestoreBackup}
-                  className="text-[#1ed760] font-semibold cursor-pointer shrink-0 ml-2 inline-flex items-center gap-1"
+                  className="text-[#1ed760] font-semibold cursor-pointer shrink-0 inline-flex items-center gap-1 hover:opacity-80"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Pulihkan</span>
@@ -450,338 +683,218 @@ export function SettingsPages({
             </div>
           )}
 
-          {/* Audio & Lirik Group */}
-          <div className="space-y-1.5">
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
-              Audio &amp; Pemutaran
-            </div>
-            <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-              {show('pemutaran kualitas suara kecepatan sleep timer') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('playback')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Headphones} bg="bg-gradient-to-br from-[#1ed760] to-[#059669]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Pemutaran
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {settings.pbQuality} · {settings.pbSpeed}×
-                        {sleepRemainingSec !== null ? ` · Tidur ${formatTime(sleepRemainingSec)}` : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('equalizer audio fx bass treble') && (
-                <button
-                  type="button"
-                  onClick={onOpenFxTab}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge
-                      icon={SlidersHorizontal}
-                      bg="bg-gradient-to-br from-[#3b82f6] to-[#1d4ed8]"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Audio FX &amp; Visualizer
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        Preset {settings.eqPreset} · Bass {settings.bass > 0 ? `+${settings.bass}` : settings.bass} dB
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('lirik gaya ukuran lrc') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('lyrics')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={AlignLeft} bg="bg-gradient-to-br from-[#8b5cf6] to-[#6d28d9]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">Lirik</div>
-                      <div className="text-[11px] text-[var(--text-secondary)] capitalize truncate">
-                        Gaya {settings.lyrStyle} · {settings.lyrSize} px
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Tampilan & Antarmuka Group */}
-          <div className="space-y-1.5">
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
-              Tampilan &amp; Pengalaman
-            </div>
-            <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-              {show('tampilan tema gelap terang aksen kaca') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('appearance')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Palette} bg="bg-gradient-to-br from-[#ec4899] to-[#be185d]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Tampilan
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {settings.appAutoTheme
-                          ? 'Otomatis'
-                          : settings.theme === 'dark'
-                          ? 'Gelap'
-                          : 'Terang'}{' '}
-                        · {settings.appAccent} · {settings.appGlass}
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('dynamic island widget kapsul') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('island')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Smartphone} bg="bg-gradient-to-br from-[#06b6d4] to-[#0e7490]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Dynamic Island &amp; Widget
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] capitalize truncate">
-                        {settings.diEnabled ? `Aktif · ${settings.diStyle}` : 'Nonaktif'}
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('performa fps kaca blur') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('performance')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Gauge} bg="bg-gradient-to-br from-[#f97316] to-[#c2410c]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Performa
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {settings.perfMode} · {perfCount}/9 efek aktif
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Data, Keamanan & Spotify Group */}
-          <div className="space-y-1.5">
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
-              Keamanan &amp; Data
-            </div>
-            <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-              {show('keamanan pin kunci privasi password lock') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('security')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={ShieldCheck} bg="bg-gradient-to-br from-[#10b981] to-[#047857]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Keamanan &amp; Privasi
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {settings.pinHash ? 'Kunci PIN 4 digit aktif' : 'Atur PIN kunci aplikasi'}
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('ekspor backup json simpan cadangan') && (
-                <button
-                  type="button"
-                  onClick={onExportJson}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Download} bg="bg-gradient-to-br from-[#0ea5e9] to-[#0369a1]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Ekspor Backup JSON
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        Unduh semua lagu, playlist &amp; pengaturan
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('impor restore json pulihkan cadangan') && (
-                <button
-                  type="button"
-                  onClick={onImportJson}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Upload} bg="bg-gradient-to-br from-[#6366f1] to-[#4338ca]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Impor Backup JSON
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        Pulihkan data dari file .json
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('spotify integrasi link playlist') && (
-                <button
-                  type="button"
-                  onClick={onOpenSpotifyImport}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Link2} bg="bg-gradient-to-br from-[#1ed760] to-[#15803d]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Impor Playlist Spotify
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        Tempel tautan playlist / album / lagu
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('umum bahasa info') && (
-                <button
-                  type="button"
-                  onClick={() => onToast('Bahasa: Indonesia · Notifikasi aktif')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Globe} bg="bg-gradient-to-br from-[#64748b] to-[#334155]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Umum
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        Indonesia · Notifikasi aktif
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('musik offline unduh download simpan lokal') && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSub('offline')}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={WifiOff} bg="bg-gradient-to-br from-[#1ed760] to-[#047857]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Musik Offline
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
-                        {offlineList.length} lagu · {formatBytes(totalOfflineBytes)} siap tanpa kuota
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('auralieys ai asisten chat tanya') && (
-                <button
-                  type="button"
-                  onClick={onOpenAi}
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={Bot} bg="bg-gradient-to-br from-[#0ea5e9] to-[#6366f1]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Auralieys AI
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        Tanya fitur, setting suara &amp; rekomendasi lagu
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-              {show('data penyimpanan cache') && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onToast(`${tracks.length} lagu & ${offlineList.length} file offline tersimpan`)
-                  }
-                  className="tap-press w-full flex items-center justify-between px-3.5 py-3 text-left cursor-pointer hover:bg-white/[0.03]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <IconBadge icon={HardDrive} bg="bg-gradient-to-br from-[#52525b] to-[#27272a]" />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Penyimpanan Lokal
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
-                        {tracks.length} lagu · {playlists.length} playlist tersimpan
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Danger Zone */}
-          {show('hapus semua reset data') && (
-            <button
-              type="button"
-              onClick={onClearAllPrompt}
-              className="tap-press w-full flex items-center justify-between px-3.5 py-3 rounded-[22px] bg-red-500/10 border border-red-500/25 text-left text-red-400 cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <IconBadge icon={Trash2} bg="bg-red-500/20" color="text-red-400" />
-                <div>
-                  <div className="text-[14px] font-bold">Hapus Semua Lagu &amp; Playlist</div>
-                  <div className="text-[11px] text-red-400/75">Kosongkan seluruh pustaka lokal</div>
-                </div>
+          {/* Group 1: Audio & Lirik */}
+          {hasAudioRows && (
+            <div className="space-y-2">
+              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
+                Audio &amp; Lirik
               </div>
-              <ChevronRight className="w-4 h-4 shrink-0" />
-            </button>
+              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
+                {show('pemutaran kualitas suara kecepatan sleep timer') && (
+                  <SettingsRow
+                    icon={Headphones}
+                    iconTone="bg-[#1ed760]/15 text-[#1ed760]"
+                    title="Pemutaran"
+                    subtitle="Kualitas, crossfade & timer tidur"
+                    value={
+                      sleepRemainingSec !== null
+                        ? `${formatTime(sleepRemainingSec)}`
+                        : `${settings.pbQuality} · ${settings.pbSpeed}×`
+                    }
+                    onClick={() => onOpenSub('playback')}
+                  />
+                )}
+                {show('equalizer audio fx bass treble') && (
+                  <SettingsRow
+                    icon={SlidersHorizontal}
+                    iconTone="bg-[#38bdf8]/15 text-[#38bdf8]"
+                    title="Audio FX & Equalizer"
+                    subtitle={`Preset ${settings.eqPreset} · Bass ${
+                      settings.bass > 0 ? `+${settings.bass}` : settings.bass
+                    } dB`}
+                    value={`${settings.volumeBoost ?? 100}%`}
+                    onClick={onOpenFxTab}
+                  />
+                )}
+                {show('lirik gaya ukuran lrc') && (
+                  <SettingsRow
+                    icon={AlignLeft}
+                    iconTone="bg-[#a78bfa]/15 text-[#a78bfa]"
+                    title="Lirik"
+                    subtitle={`Gaya ${settings.lyrStyle} · sinkronisasi otomatis`}
+                    value={`${settings.lyrSize}px`}
+                    onClick={() => onOpenSub('lyrics')}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Group 2: Tampilan & Performa */}
+          {hasLookRows && (
+            <div className="space-y-2">
+              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
+                Tampilan &amp; Performa
+              </div>
+              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
+                {show('tampilan tema gelap terang aksen kaca') && (
+                  <SettingsRow
+                    icon={Palette}
+                    iconTone="bg-[#f472b6]/15 text-[#f472b6]"
+                    title="Tampilan"
+                    subtitle={`Tema, warna aksen & gaya pemutar`}
+                    value={
+                      settings.appAutoTheme
+                        ? 'Auto'
+                        : settings.theme === 'dark'
+                        ? 'Gelap'
+                        : 'Terang'
+                    }
+                    onClick={() => onOpenSub('appearance')}
+                  />
+                )}
+                {show('dynamic island widget kapsul') && (
+                  <SettingsRow
+                    icon={Smartphone}
+                    iconTone="bg-[#22d3ee]/15 text-[#22d3ee]"
+                    title="Dynamic Island & Widget"
+                    subtitle={
+                      settings.diEnabled
+                        ? `Hanya di luar APK · Gaya ${settings.diStyle}`
+                        : 'Kapsul luar APK nonaktif'
+                    }
+                    value={settings.diEnabled ? 'Aktif' : 'Mati'}
+                    onClick={() => onOpenSub('island')}
+                  />
+                )}
+                {show('performa fps kaca blur') && (
+                  <SettingsRow
+                    icon={Gauge}
+                    iconTone="bg-[#fb923c]/15 text-[#fb923c]"
+                    title="Performa & Kelancaran"
+                    subtitle={`Atur animasi & kualitas efek layar`}
+                    value={settings.perfMode}
+                    onClick={() => onOpenSub('performance')}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Group 3: Pustaka & Data */}
+          {hasDataRows && (
+            <div className="space-y-2">
+              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
+                Pustaka &amp; Data
+              </div>
+              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
+                {show('spotify youtube link musik playlist') && (
+                  <SettingsRow
+                    icon={Link2}
+                    iconTone="bg-[#1ed760]/15 text-[#1ed760]"
+                    title="Impor Musik dari Link"
+                    subtitle="YouTube Music, Spotify, atau tautan lagu"
+                    onClick={onOpenSpotifyImport}
+                  />
+                )}
+                {show('musik offline unduh download simpan lokal') && (
+                  <SettingsRow
+                    icon={WifiOff}
+                    iconTone="bg-[#34d399]/15 text-[#34d399]"
+                    title="Musik Offline"
+                    subtitle={`Putar tanpa internet`}
+                    value={`${offlineList.length} lagu · ${formatBytes(totalOfflineBytes)}`}
+                    onClick={() => onOpenSub('offline')}
+                  />
+                )}
+                {show('ekspor backup json simpan cadangan') && (
+                  <SettingsRow
+                    icon={Download}
+                    iconTone="bg-[#60a5fa]/15 text-[#60a5fa]"
+                    title="Ekspor Backup JSON"
+                    subtitle="Simpan semua lagu, playlist & pengaturan"
+                    onClick={onExportJson}
+                  />
+                )}
+                {show('impor restore json pulihkan cadangan') && (
+                  <SettingsRow
+                    icon={Upload}
+                    iconTone="bg-[#818cf8]/15 text-[#818cf8]"
+                    title="Impor Backup JSON"
+                    subtitle="Pulihkan pustaka dari file .json"
+                    onClick={onImportJson}
+                  />
+                )}
+                {show('data penyimpanan cache') && (
+                  <SettingsRow
+                    icon={HardDrive}
+                    iconTone="bg-white/10 text-[var(--text-secondary)]"
+                    title="Penyimpanan Lokal"
+                    subtitle={`${playlists.length} playlist tersimpan di perangkat`}
+                    value={`${tracks.length} lagu`}
+                    onClick={() =>
+                      onToast(`${tracks.length} lagu & ${offlineList.length} file offline tersimpan`)
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Group 4: Keamanan & Lainnya */}
+          {hasMoreRows && (
+            <div className="space-y-2">
+              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
+                Keamanan &amp; Lainnya
+              </div>
+              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
+                {show('keamanan pin kunci privasi password lock') && (
+                  <SettingsRow
+                    icon={ShieldCheck}
+                    iconTone="bg-[#10b981]/15 text-[#34d399]"
+                    title="Keamanan & Privasi"
+                    subtitle={
+                      settings.pinHash ? 'Kunci PIN 4 digit aktif' : 'Atur PIN kunci aplikasi'
+                    }
+                    value={settings.pinHash ? 'Terkunci' : 'Off'}
+                    onClick={() => onOpenSub('security')}
+                  />
+                )}
+                {show('zynova ai asisten chat tanya') && (
+                  <SettingsRow
+                    icon={Bot}
+                    iconTone="bg-[#38bdf8]/15 text-[#38bdf8]"
+                    title="Zynova AI"
+                    subtitle="Tanya fitur, setelan suara & rekomendasi"
+                    onClick={onOpenAi}
+                  />
+                )}
+                {show('umum bahasa info') && (
+                  <SettingsRow
+                    icon={Globe}
+                    iconTone="bg-white/10 text-[var(--text-secondary)]"
+                    title="Umum"
+                    subtitle="Notifikasi & bahasa aplikasi"
+                    value="Indonesia"
+                    onClick={() => onToast('Bahasa: Indonesia · Notifikasi aktif')}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Danger Action */}
+          {show('hapus semua reset data') && (
+            <div className="rounded-[22px] overflow-hidden border border-red-500/20 bg-red-500/[0.06]">
+              <SettingsRow
+                icon={Trash2}
+                iconTone="bg-red-500/15 text-red-400"
+                title="Hapus Semua Lagu & Playlist"
+                subtitle="Kosongkan seluruh pustaka lokal"
+                onClick={onClearAllPrompt}
+                danger
+              />
+            </div>
           )}
         </div>
       </section>
@@ -913,6 +1026,23 @@ export function SettingsPages({
                 label="Gapless Playback"
               />
             </div>
+            <div className="flex items-center justify-between px-4 py-3">
+              <div>
+                <div className="text-sm font-semibold text-[var(--text-primary)]">Auto-Cache Offline Pintar</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Simpan otomatis lagu favorit (≥2× putar) ke perangkat agar lancar saat sinyal lemah
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={settings.autoCacheOffline ?? true}
+                onChange={() => {
+                  const next = !(settings.autoCacheOffline ?? true);
+                  onUpdateSettings({ autoCacheOffline: next });
+                  onToast(next ? 'Auto-Cache Offline Pintar aktif' : 'Auto-Cache Offline dimatikan');
+                }}
+                label="Auto-Cache Offline Pintar"
+              />
+            </div>
           </div>
 
           <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
@@ -1025,6 +1155,102 @@ export function SettingsPages({
             </div>
           </div>
 
+          <div className="auv-card rounded-[22px] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <IconBadge icon={Radio} bg="bg-gradient-to-br from-[#1ed760] to-[#0ea5e9]" />
+                <div className="min-w-0">
+                  <div className="text-[14px] font-bold text-[var(--text-primary)] leading-tight">
+                    Sumber Audio Uji Coba · SoundFreely
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                    5 track Lo-fi MP3 penuh (version=full) untuk memastikan player tidak terpotong di 30 detik
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !sfPlaybackExpanded;
+                  setSfPlaybackExpanded(next);
+                  if (next && sfResults.length === 0) {
+                    void loadSoundFreelyTestTracks();
+                  }
+                }}
+                className="tap-press px-3 py-1.5 rounded-full bg-[#1ed760]/15 border border-[#1ed760]/35 text-[#1ed760] text-[11px] font-bold shrink-0 cursor-pointer"
+              >
+                {sfPlaybackExpanded ? 'Tutup' : 'Pilih Lagu'}
+              </button>
+            </div>
+
+            {sfPlaybackExpanded && (
+              <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
+                {sfLoading && sfResults.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-3 text-xs text-[var(--text-secondary)]">
+                    <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin" />
+                    <span>Memuat track uji coba SoundFreely...</span>
+                  </div>
+                ) : sfError && sfResults.length === 0 ? (
+                  <div className="text-center py-2 space-y-2">
+                    <p className="text-xs text-[var(--text-secondary)]">{sfError}</p>
+                    <button
+                      type="button"
+                      onClick={() => void loadSoundFreelyTestTracks()}
+                      className="tap-press px-3.5 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-bold cursor-pointer"
+                    >
+                      Coba Lagi
+                    </button>
+                  </div>
+                ) : (
+                  sfResults.map((tr) => {
+                    const isActive = state.currentTrackId === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => {
+                          if (onPlayShelfTrack) {
+                            onPlayShelfTrack(tr, sfResults, 'SoundFreely Uji (MP3 Penuh)');
+                          } else {
+                            onPlayOnlineTrack(tr, false);
+                          }
+                        }}
+                        className={`tap-press w-full flex items-center gap-2.5 p-2 rounded-[14px] text-left cursor-pointer transition-colors ${
+                          isActive ? 'bg-[#1ed760]/15' : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <img
+                          src={tr.cover}
+                          alt={tr.title}
+                          className="w-10 h-10 rounded-[10px] object-cover shrink-0 border border-white/10"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div
+                            className={`text-[13px] font-bold truncate ${
+                              isActive ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {tr.title}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
+                            {tr.artist} · {formatTime(tr.duration)} · MP3 Penuh
+                          </div>
+                        </div>
+                        <span className="w-8 h-8 rounded-full bg-[#1ed760] text-[#051b0c] flex items-center justify-center shrink-0">
+                          {isActive && isPlaying ? (
+                            <Pause className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
@@ -1039,7 +1265,7 @@ export function SettingsPages({
             </button>
             <button
               type="button"
-              onClick={() => onToast('Auvalys Studio dibebaskan dari hemat baterai')}
+              onClick={() => onToast('Zynova dibebaskan dari hemat baterai')}
               className="tap-press py-3.5 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-bold cursor-pointer shadow-[0_8px_22px_rgba(30,215,96,0.28)]"
             >
               Bebaskan baterai
@@ -1473,7 +1699,7 @@ export function SettingsPages({
     return (
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 50% 0%, #06b6d4, transparent 58%), radial-gradient(circle at 80% 10%, #ff6b35, transparent 52%)" />
-        <Header title="Dynamic Island" subtitle="Kapsul aktif & pratinjau langsung" />
+        <Header title="Dynamic Island" subtitle="Hanya tampil di luar APK saat memutar lagu" />
         <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
           <div className="rounded-[26px] border border-white/15 bg-gradient-to-b from-[#1e1e26] to-[#0d0d11] px-4 py-6 flex flex-col items-center gap-3 shadow-[0_20px_48px_rgba(0,0,0,0.45)]">
             <div
@@ -1502,32 +1728,93 @@ export function SettingsPages({
                   ? settings.diCapsuleText === 'Artis'
                     ? currentTrack.artist
                     : currentTrack.title
-                  : 'Auvalys Studio'}
+                  : 'Zynova'}
               </span>
               <WaveformDots active={isPlaying} color="#ff6b35" />
             </div>
-            <p className="text-[11px] text-zinc-400">
-              Pratinjau kapsul aktif sesuai lagu yang sedang diputar
+            <p className="text-[11px] text-zinc-400 text-center">
+              Pratinjau kapsul — hanya tampil di luar APK saat lagu diputar
             </p>
           </div>
 
           <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-            <div className="flex items-center justify-between px-4 py-3">
-              <span className="text-sm font-semibold text-[var(--text-primary)]">Aktifkan Dynamic Island</span>
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  Dynamic Island di luar APK
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Tidak ditampilkan di dalam layar aplikasi Zynova
+                </div>
+              </div>
               <ToggleSwitch
                 checked={settings.diEnabled}
                 onChange={() => onUpdateSettings({ diEnabled: !settings.diEnabled })}
-                label="Aktifkan Dynamic Island"
+                label="Aktifkan Dynamic Island di luar APK"
               />
             </div>
             <button
               type="button"
-              onClick={() => onToast('Izin overlay aktif')}
-              className="tap-press w-full flex items-center justify-between px-4 py-3.5 cursor-pointer"
+              onClick={async () => {
+                if (nativeOverlayAvailable) {
+                  const granted = await requestOverlayPermission();
+                  setOverlayGranted(granted);
+                  onToast(
+                    granted
+                      ? 'Izin tampil di atas game aktif! Dynamic Island tetap muncul saat keluar app.'
+                      : 'Aktifkan izin "Tampil di atas aplikasi lain" untuk Zynova.'
+                  );
+                  return;
+                }
+                const res = await toggleFloatingPipIsland();
+                if (res === 'opened') {
+                  setPipActive(true);
+                  onToast('Kapsul mengambang aktif! Tetap tampil saat pindah tab.');
+                } else if (res === 'closed') {
+                  setPipActive(false);
+                  onToast('Kapsul mengambang ditutup');
+                } else {
+                  onToast('Browser ini belum mendukung PiP — instal APK untuk overlay di atas game.');
+                }
+              }}
+              className="tap-press w-full flex items-center justify-between gap-3 px-4 py-3.5 cursor-pointer text-left"
             >
-              <span className="text-sm font-semibold text-[var(--text-primary)]">Status kapsul</span>
-              <span className="text-xs font-semibold text-[#1ed760]">
-                {settings.diEnabled ? 'Aktif di atas layar' : 'Disembunyikan'}
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  {nativeOverlayAvailable
+                    ? 'Tampil di atas game & app lain'
+                    : 'Kapsul mengambang di luar app'}
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                  {nativeOverlayAvailable
+                    ? overlayGranted
+                      ? 'Overlay sistem aktif — geser kapsul bebas, ketuk untuk kontrol lagu.'
+                      : 'Ketuk untuk buka izin "Display over other apps" Android.'
+                    : pipSupported
+                    ? 'Buka jendela mini Dynamic Island (PiP) atau instal APK untuk overlay di atas game.'
+                    : 'Overlay di atas game Android tersedia otomatis pada versi APK.'}
+                </div>
+              </div>
+              <span
+                className={`text-xs font-bold shrink-0 px-2.5 py-1 rounded-full ${
+                  nativeOverlayAvailable
+                    ? overlayGranted
+                      ? 'bg-[#1ed760]/18 text-[#1ed760]'
+                      : 'bg-amber-400/20 text-amber-300'
+                    : pipActive
+                    ? 'bg-[#1ed760]/18 text-[#1ed760]'
+                    : 'bg-sky-500/18 text-sky-300'
+                }`}
+              >
+                {nativeOverlayAvailable
+                  ? overlayGranted
+                    ? 'Aktif'
+                    : 'Beri Izin'
+                  : pipActive
+                  ? 'Tutup PiP'
+                  : pipSupported
+                  ? 'Buka PiP'
+                  : 'APK'}
               </span>
             </button>
           </div>
@@ -1593,7 +1880,7 @@ export function SettingsPages({
             </button>
             <button
               type="button"
-              onClick={() => onToast('Widget Auvalys 4×2 siap ditambahkan')}
+              onClick={() => onToast('Widget Zynova 4×2 siap ditambahkan')}
               className="tap-press py-3 rounded-full bg-[var(--text-primary)] text-[var(--bg-main)] text-xs font-bold cursor-pointer"
             >
               Tambah widget
@@ -1795,11 +2082,20 @@ export function SettingsPages({
                 <div className="text-xs text-white/65 mt-0.5 leading-snug">
                   {pinActive
                     ? 'PIN disimpan terenkripsi lokal (SHA-256) di perangkatmu.'
-                    : 'Aktifkan PIN 4 digit agar hanya kamu yang bisa membuka Auvalys.'}
+                    : 'Aktifkan PIN 4 digit agar hanya kamu yang bisa membuka Zynova.'}
                 </div>
               </div>
             </div>
           </div>
+
+          <GoogleAuthCard
+            user={authUser}
+            authLoading={authLoading}
+            syncing={cloudSyncing}
+            onSignIn={onGoogleSignIn}
+            onSignOut={onGoogleSignOut}
+            onSyncNow={onSyncCloudNow}
+          />
 
           <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
             <button
@@ -2053,7 +2349,7 @@ export function SettingsPages({
     const savedIds = new Set(tracks.map((t) => t.id));
     const hasCustomSound =
       settings.soundStyle !== 'asli' ||
-      (settings.volumeBoost ?? 145) >= 175 ||
+      (settings.volumeBoost ?? 100) >= 175 ||
       settings.karaokeMode;
 
     return (
@@ -2081,17 +2377,19 @@ export function SettingsPages({
               autoFocus
               value={globalSearch}
               onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="Cari lagu asli (judul, artis, genre)..."
+              placeholder="Cari lagu, artis, atau video YouTube Music..."
               className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
-            {onlineLoading && <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin shrink-0" />}
-            {globalSearch && !onlineLoading && (
+            {(onlineLoading || ytLoading) && <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin shrink-0" />}
+            {globalSearch && !onlineLoading && !ytLoading && (
               <button
                 type="button"
                 onClick={() => {
                   setGlobalSearch('');
                   setOnlineResults([]);
                   setOnlineError(null);
+                  setYtResults([]);
+                  setYtError(null);
                   setLastSearchedQuery('');
                 }}
                 aria-label="Hapus kata kunci"
@@ -2115,7 +2413,50 @@ export function SettingsPages({
           </button>
         </div>
 
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3.5 pb-40 space-y-4">
+        {/* Source Filter Segmented Bar */}
+        <div className="relative z-10 px-4 pt-2.5 pb-1 shrink-0">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-full bg-white/[0.05] border border-white/[0.08]">
+            {(
+              [
+                { id: 'all', label: 'Semua' },
+                { id: 'audio', label: 'Audio' },
+                { id: 'youtube', label: 'YouTube' },
+                { id: 'soundfreely', label: 'Uji MP3' },
+              ] as const
+            ).map((opt) => {
+              const active = searchSource === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setSearchSource(opt.id);
+                    if (opt.id === 'soundfreely') {
+                      void loadSoundFreelyTestTracks();
+                    } else if (globalSearch.trim()) {
+                      void runOnlineSearch(globalSearch, opt.id);
+                    }
+                  }}
+                  className={`tap-press py-1.5 px-1 rounded-full text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer truncate ${
+                    active
+                      ? opt.id === 'youtube'
+                        ? 'bg-red-500/90 text-white shadow-sm'
+                        : opt.id === 'soundfreely'
+                        ? 'bg-[#1ed760] text-[#051b0c] shadow-sm'
+                        : 'bg-[var(--text-primary)] text-[var(--bg-main)] shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.id === 'youtube' && <Video className="w-3 h-3 shrink-0" />}
+                  {opt.id === 'soundfreely' && <Radio className="w-3 h-3 shrink-0" />}
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
           {/* Setelan Suara Cepat Langsung di Halaman Pencarian */}
           <div className="auv-card rounded-[22px] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -2130,7 +2471,7 @@ export function SettingsPages({
                     Setelan Suara Cepat
                   </div>
                   <div className="text-[10.5px] text-[var(--text-secondary)] truncate tabular-nums">
-                    Gaya {SOUND_STYLES.find((s) => s.id === settings.soundStyle)?.label || 'Asli'} · Power {settings.volumeBoost ?? 145}%
+                    Gaya {SOUND_STYLES.find((s) => s.id === settings.soundStyle)?.label || 'Asli'} · Power {settings.volumeBoost ?? 100}%
                     {settings.karaokeMode ? ' · Karaoke' : ''}
                   </div>
                 </div>
@@ -2140,12 +2481,12 @@ export function SettingsPages({
                   type="button"
                   onClick={() =>
                     onUpdateSettings({
-                      volumeBoost: (settings.volumeBoost ?? 145) >= 175 ? 120 : 185,
+                      volumeBoost: (settings.volumeBoost ?? 100) >= 175 ? 100 : 180,
                       volume: Math.max(settings.volume, 92),
                     })
                   }
                   className={`tap-press px-2.5 py-1 rounded-full text-[10.5px] font-extrabold cursor-pointer border ${
-                    (settings.volumeBoost ?? 145) >= 175
+                    (settings.volumeBoost ?? 100) >= 175
                       ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
                       : 'bg-[var(--bg-main)] text-[#1ed760] border-[var(--border-subtle)]'
                   }`}
@@ -2193,13 +2534,13 @@ export function SettingsPages({
                     min={100}
                     max={200}
                     step={5}
-                    value={settings.volumeBoost ?? 145}
+                    value={settings.volumeBoost ?? 100}
                     aria-label="Power Amp Booster di Pencarian"
                     onChange={(e) => onUpdateSettings({ volumeBoost: Number(e.target.value) })}
                     className="auv-range flex-1"
                   />
                   <span className="text-[11px] font-bold text-[#1ed760] tabular-nums w-10 text-right shrink-0">
-                    {settings.volumeBoost ?? 145}%
+                    {settings.volumeBoost ?? 100}%
                   </span>
                   <button
                     type="button"
@@ -2223,7 +2564,7 @@ export function SettingsPages({
           </div>
 
           {/* Quick Search History Chips */}
-          {!q && searchHistory.length > 0 && (
+          {!q && searchSource !== 'soundfreely' && searchHistory.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between px-0.5">
                 <div className="flex items-center gap-1.5 text-[12px] font-bold text-[var(--text-secondary)]">
@@ -2257,7 +2598,7 @@ export function SettingsPages({
           )}
 
           {/* Quick Mood & Genre Discovery Cards when query is empty */}
-          {!q && (
+          {!q && searchSource !== 'soundfreely' && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between px-0.5">
                 <h3 className="text-[15px] font-extrabold text-[var(--text-primary)]">
@@ -2291,8 +2632,287 @@ export function SettingsPages({
             </div>
           )}
 
-          {/* Online Search Results */}
-          {q && (
+          {/* SoundFreely Full MP3 Test Source Results */}
+          {(searchSource === 'soundfreely' ||
+            (q && searchSource === 'all' && (sfLoading || sfResults.length > 0))) && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-0.5">
+                <h3 className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[#1ed760] flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>
+                    Sumber Uji Coba · SoundFreely (MP3 Penuh){' '}
+                    {sfResults.length > 0 ? `(${sfResults.length})` : ''}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => void loadSoundFreelyTestTracks()}
+                  className="text-[11px] font-bold text-[#1ed760] cursor-pointer"
+                >
+                  Muat ulang
+                </button>
+              </div>
+
+              {sfLoading && sfResults.length === 0 && (
+                <div className="auv-card rounded-[22px] p-5 flex items-center justify-center gap-2.5 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin" />
+                  <span>Memuat 5 track Lo-fi MP3 penuh (version=full)...</span>
+                </div>
+              )}
+
+              {!sfLoading && sfError && sfResults.length === 0 && (
+                <div className="auv-card rounded-[22px] p-4 text-xs text-[var(--text-secondary)] text-center">
+                  {sfError}
+                </div>
+              )}
+
+              {sfResults.length > 0 && (
+                <div className="auv-card rounded-[22px] p-1.5 space-y-0.5 border border-[#1ed760]/25">
+                  {sfResults.map((tr) => {
+                    const isActive = state.currentTrackId === tr.id;
+                    const isSaved = savedIds.has(tr.id);
+                    const isOffline = offlineIds.has(tr.id);
+                    const isDownloading = downloadingSet.has(tr.id);
+                    return (
+                      <div
+                        key={tr.id}
+                        className={`flex items-center gap-2 p-2 rounded-[16px] transition-colors ${
+                          isActive ? 'bg-[#1ed760]/12' : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack
+                              ? onPlayShelfTrack(tr, sfResults, 'SoundFreely Uji (MP3 Penuh)')
+                              : onPlayOnlineTrack(tr, false)
+                          }
+                          className="tap-press relative w-12 h-12 rounded-[12px] overflow-hidden shrink-0 bg-[var(--bg-elevated)] border border-white/10 cursor-pointer"
+                        >
+                          <img
+                            src={tr.cover}
+                            alt={tr.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <div
+                            className={`absolute inset-0 flex items-center justify-center ${
+                              isActive ? 'bg-black/45' : 'bg-black/20'
+                            }`}
+                          >
+                            {isActive && isPlaying ? (
+                              <Pause className="w-4 h-4 text-[#1ed760] fill-current" />
+                            ) : (
+                              <Play className="w-4 h-4 text-white fill-current ml-0.5" />
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack
+                              ? onPlayShelfTrack(tr, sfResults, 'SoundFreely Uji (MP3 Penuh)')
+                              : onPlayOnlineTrack(tr, false)
+                          }
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div
+                            className={`text-[13.5px] font-bold truncate ${
+                              isActive ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {tr.title}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                            {tr.artist} · {tr.mood} ·{' '}
+                            <span className="tabular-nums font-semibold text-[#1ed760]">
+                              {formatTime(tr.duration)}
+                            </span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => onDownloadOffline(tr)}
+                          aria-label={isOffline ? 'Tersimpan offline' : `Unduh offline ${tr.title}`}
+                          title={isOffline ? 'Siap diputar offline' : 'Unduh MP3 offline'}
+                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border disabled:opacity-60 ${
+                            isOffline
+                              ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/40'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          {isDownloading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
+                          ) : isOffline ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaved}
+                          onClick={() => onSaveOnlineTrack(tr)}
+                          aria-label={isSaved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
+                          className={`tap-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold shrink-0 cursor-pointer border ${
+                            isSaved
+                              ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[#1ed760]'
+                          }`}
+                        >
+                          {isSaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                          <span>{isSaved ? 'Ada' : 'Simpan'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* YouTube Music Search Results */}
+          {q && (searchSource === 'all' || searchSource === 'youtube') && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-0.5">
+                <h3 className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)] flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-red-400" />
+                  <span>YouTube Music · Video Klip {ytResults.length > 0 ? `(${ytResults.length})` : ''}</span>
+                </h3>
+                {ytError && !ytLoading && (
+                  <button
+                    type="button"
+                    onClick={() => runOnlineSearch(globalSearch, 'youtube')}
+                    className="text-[11px] font-bold text-red-400 cursor-pointer"
+                  >
+                    Coba lagi
+                  </button>
+                )}
+              </div>
+
+              {ytLoading && (
+                <div className="auv-card rounded-[20px] p-4 flex items-center justify-center gap-2.5 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Loader2 className="w-4 h-4 text-red-400 animate-spin" />
+                  <span>Mencari di YouTube Music &ldquo;{globalSearch}&rdquo;...</span>
+                </div>
+              )}
+
+              {!ytLoading && ytError && (
+                <div className="auv-card rounded-[20px] p-4 text-xs text-[var(--text-secondary)] text-center">
+                  {ytError}
+                </div>
+              )}
+
+              {!ytLoading && ytResults.length > 0 && (
+                <div className="divide-y divide-white/[0.06]">
+                  {ytResults.map((tr) => {
+                    const isActive = state.currentTrackId === tr.id;
+                    const isSaved = savedIds.has(tr.id);
+                    const isOffline = offlineIds.has(tr.id);
+                    const isDownloading = downloadingSet.has(tr.id);
+                    return (
+                      <div
+                        key={tr.id}
+                        className={`flex items-center gap-3 py-2.5 px-1.5 rounded-[14px] transition-colors ${
+                          isActive ? 'bg-red-500/10' : 'hover:bg-white/[0.03]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack
+                              ? onPlayShelfTrack(tr, ytResults, 'YouTube Music')
+                              : onPlayOnlineTrack(tr, false)
+                          }
+                          className="tap-press relative w-[76px] aspect-video rounded-[10px] overflow-hidden shrink-0 bg-[#14171d] cursor-pointer"
+                        >
+                          {tr.cover ? (
+                            <img
+                              src={tr.cover}
+                              alt={tr.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-red-400">
+                              <Video className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div
+                            className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                              isActive ? 'bg-black/45 opacity-100' : 'bg-black/20 hover:bg-black/40'
+                            }`}
+                          >
+                            {isActive && isPlaying ? (
+                              <Pause className="w-4 h-4 text-white fill-current drop-shadow" />
+                            ) : (
+                              <Play className="w-4 h-4 text-white fill-current ml-0.5 drop-shadow" />
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack
+                              ? onPlayShelfTrack(tr, ytResults, 'YouTube Music')
+                              : onPlayOnlineTrack(tr, false)
+                          }
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div
+                            className={`text-[13.5px] font-bold truncate leading-snug ${
+                              isActive ? 'text-red-400' : 'text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {tr.title}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                            {tr.artist} · YouTube Music · <span className="tabular-nums">{formatTime(tr.duration)}</span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => onDownloadOffline(tr)}
+                          aria-label={isOffline ? 'Tersimpan offline' : `Unduh offline ${tr.title}`}
+                          title={isOffline ? 'Siap diputar offline' : 'Unduh audio offline'}
+                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border disabled:opacity-60 ${
+                            isOffline
+                              ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/40'
+                              : 'bg-white/[0.04] text-[var(--text-secondary)] border-white/[0.08] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {isDownloading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
+                          ) : isOffline ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaved}
+                          onClick={() => onSaveOnlineTrack(tr)}
+                          aria-label={isSaved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
+                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border ${
+                            isSaved
+                              ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
+                              : 'bg-white/[0.04] text-[var(--text-secondary)] border-white/[0.08] hover:text-[#1ed760]'
+                          }`}
+                        >
+                          {isSaved ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Online Audio Search Results */}
+          {q && (searchSource === 'all' || searchSource === 'audio') && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between px-0.5">
                 <h3 className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
@@ -2301,7 +2921,7 @@ export function SettingsPages({
                 {onlineError && !onlineLoading && (
                   <button
                     type="button"
-                    onClick={() => runOnlineSearch(globalSearch)}
+                    onClick={() => runOnlineSearch(globalSearch, 'audio')}
                     className="text-[11px] font-bold text-[#1ed760] cursor-pointer"
                   >
                     Coba lagi
@@ -2600,12 +3220,20 @@ export function SettingsPages({
         .filter((t): t is Track => Boolean(t))
     : [];
   const plQ = plSearch.trim().toLowerCase();
-  const filteredPlTracks = plTracks.filter(
+  const filteredPlTracksBase = plTracks.filter(
     (t) =>
       !plQ ||
       t.title.toLowerCase().includes(plQ) ||
       t.artist.toLowerCase().includes(plQ)
   );
+  const filteredPlTracks =
+    plSort === 'title'
+      ? [...filteredPlTracksBase].sort((a, b) => a.title.localeCompare(b.title))
+      : plSort === 'artist'
+      ? [...filteredPlTracksBase].sort((a, b) => a.artist.localeCompare(b.artist))
+      : filteredPlTracksBase;
+  const visiblePlTracks = plQ ? filteredPlTracks : filteredPlTracks.slice(0, plVisibleCount);
+  const remainingPlTracks = Math.max(0, filteredPlTracks.length - visiblePlTracks.length);
   const isUpgradingThis = Boolean(pl && upgradingSpotifyId === pl.id);
 
   return (
@@ -2617,11 +3245,13 @@ export function SettingsPages({
           smartMeta
             ? smartMeta.subtitle
             : pl
-            ? pl.spotifyEmbedUrl && plTracks.length > 0
+            ? pl.author
+              ? `${pl.author} · ${plTracks.length} lagu`
+              : pl.subtitle || (pl.spotifyEmbedUrl && plTracks.length > 0
               ? `Spotify · ${plTracks.length} lagu · Equalizer & FX Aktif`
               : pl.spotifyEmbedUrl
               ? `Spotify ${pl.spotifyType || 'playlist'}`
-              : `${pl.countDisplay ?? plTracks.length} lagu`
+              : `${pl.countDisplay ?? plTracks.length} lagu`)
             : undefined
         }
         right={
@@ -2697,7 +3327,7 @@ export function SettingsPages({
             className="tap-press w-full py-3.5 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-[0_8px_22px_rgba(30,215,96,0.28)]"
           >
             {isUpgradingThis ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            <span>{isUpgradingThis ? 'Mengambil Daftar Lagu Spotify...' : 'Muat Lagu ke Pemutar Auvalys (Bisa Disetting EQ/FX)'}</span>
+            <span>{isUpgradingThis ? 'Mengambil Daftar Lagu Spotify...' : 'Muat Lagu ke Pemutar Zynova (Bisa Disetting EQ/FX)'}</span>
           </button>
 
           <div className="auv-card rounded-[22px] p-2.5 overflow-hidden">
@@ -2786,40 +3416,100 @@ export function SettingsPages({
                   <Shuffle className="w-3.5 h-3.5" />
                   <span>Acak</span>
                 </button>
-                {isSmartPlaylist && (
-                  <button
-                    type="button"
-                    onClick={() => onSaveSmartPlaylist(pl.name, pl.trackIds)}
-                    className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[#1ed760] text-xs font-bold cursor-pointer"
-                  >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                    <span>Simpan Jadi Playlist</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => onSaveSmartPlaylist(pl.name, pl.trackIds)}
+                  className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[#1ed760] text-xs font-bold cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>{isSmartPlaylist ? 'Simpan Jadi Playlist' : 'Simpan Salinan'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPlayPlaylistNext(pl)}
+                  className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                >
+                  <span>Selipkan ke antrean</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAddPlaylistToQueue(pl)}
+                  className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                >
+                  <span>Tambah di akhir antrean</span>
+                </button>
+                {onDownloadAllPlaylist && (() => {
+                  const isBulkActive = bulkDownloadState?.playlistId === pl.id;
+                  const offlineCount = plTracks.filter((t) => offlineIds.has(t.id)).length;
+                  const remainingCount = Math.max(0, plTracks.length - offlineCount);
+                  const allDownloaded = plTracks.length > 0 && remainingCount === 0;
+                  return (
+                    <button
+                      type="button"
+                      disabled={isBulkActive}
+                      onClick={() => onDownloadAllPlaylist(pl, plTracks)}
+                      className={`tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-xs font-bold cursor-pointer disabled:opacity-70 ${
+                        allDownloaded ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {isBulkActive ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
+                          <span className="tabular-nums">
+                            Mengunduh {bulkDownloadState.done}/{bulkDownloadState.total}...
+                          </span>
+                        </>
+                      ) : allDownloaded ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Tersimpan offline</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-3.5 h-3.5 text-[#1ed760]" />
+                          <span>Download semua ({remainingCount})</span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })()}
               </div>
             )}
           </div>
 
-          {plTracks.length > 4 && (
-            <div className="auv-card flex items-center gap-2 rounded-full px-3.5 py-2">
-              <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-              <input
-                type="text"
-                value={plSearch}
-                onChange={(e) => setPlSearch(e.target.value)}
-                placeholder="Cari lagu di playlist ini..."
-                className="flex-1 bg-transparent border-none outline-none text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-              />
-              {plSearch && (
-                <button
-                  type="button"
-                  onClick={() => setPlSearch('')}
-                  aria-label="Hapus cari playlist"
-                  className="w-5 h-5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+          {plTracks.length > 0 && (
+            <div className="flex items-center gap-2">
+              <div className="auv-card flex-1 flex items-center gap-2 rounded-full px-3.5 py-2">
+                <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                <input
+                  type="text"
+                  value={plSearch}
+                  onChange={(e) => setPlSearch(e.target.value)}
+                  placeholder={`Cari dari ${plTracks.length} lagu di playlist ini...`}
+                  className="flex-1 bg-transparent border-none outline-none text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+                {plSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setPlSearch('')}
+                    aria-label="Hapus cari playlist"
+                    className="w-5 h-5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setPlSort((prev) =>
+                    prev === 'order' ? 'title' : prev === 'title' ? 'artist' : 'order'
+                  )
+                }
+                className="tap-press auv-card px-3 py-2 rounded-full text-[11px] font-bold text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {plSort === 'order' ? 'Asli' : plSort === 'title' ? 'Judul' : 'Artis'}
+              </button>
             </div>
           )}
 
@@ -2845,7 +3535,7 @@ export function SettingsPages({
                 )}
               </div>
             ) : (
-              filteredPlTracks.map((t) => {
+              visiblePlTracks.map((t) => {
                 const active = t.id === state.currentTrackId;
                 const liked = state.likes.includes(t.id);
                 const playCount = state.playCounts?.[t.id] || 0;
@@ -2858,7 +3548,11 @@ export function SettingsPages({
                   >
                     <button
                       type="button"
-                      onClick={() => onPlayTrack(t.id, pl.name)}
+                      onClick={() =>
+                        onPlayShelfTrack
+                          ? onPlayShelfTrack(t, filteredPlTracks, pl.name)
+                          : onPlayTrack(t.id, pl.name)
+                      }
                       className="tap-press relative w-11 h-11 rounded-xl overflow-hidden shrink-0 bg-[var(--bg-elevated)] border border-white/10 cursor-pointer"
                     >
                       <img
@@ -2875,7 +3569,11 @@ export function SettingsPages({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onPlayTrack(t.id, pl.name)}
+                      onClick={() =>
+                        onPlayShelfTrack
+                          ? onPlayShelfTrack(t, filteredPlTracks, pl.name)
+                          : onPlayTrack(t.id, pl.name)
+                      }
                       className="flex-1 min-w-0 text-left cursor-pointer"
                     >
                       <div
@@ -2912,6 +3610,24 @@ export function SettingsPages({
                 );
               })
             )}
+            {remainingPlTracks > 0 && (
+              <div className="flex items-center gap-2 p-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPlVisibleCount((c) => c + 100)}
+                  className="tap-press flex-1 py-2.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-bold cursor-pointer"
+                >
+                  Muat +{Math.min(100, remainingPlTracks)} lagu ({remainingPlTracks} tersisa)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlVisibleCount(filteredPlTracks.length)}
+                  className="tap-press px-4 py-2.5 rounded-full bg-[#1ed760]/15 text-[#1ed760] text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Semua
+                </button>
+              </div>
+            )}
           </div>
 
           {pl.spotifyEmbedUrl && (
@@ -2943,7 +3659,7 @@ export function SettingsPages({
                       <div className="flex items-center justify-between px-2.5 py-1.5 rounded-full bg-[#1ed760]/12 border border-[#1ed760]/25">
                         <span className="text-[11px] font-bold text-[#1ed760] inline-flex items-center gap-1.5">
                           <WaveformDots active={true} color="#1ed760" />
-                          <span>Spotify Aktif · Audio Auvalys dijeda</span>
+                          <span>Spotify Aktif · Audio Zynova dijeda</span>
                         </span>
                         <button
                           type="button"

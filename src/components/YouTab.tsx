@@ -1,6 +1,8 @@
+import { User } from 'firebase/auth';
 import { HelpCircle, Settings, Headphones, ChevronRight, SlidersHorizontal, Radio, Infinity as InfinityIcon, Trophy, Timer, Bot, WifiOff } from 'lucide-react';
 import { formatIndonesianDate, formatTime, PRESET_COVER_MAP } from '../data';
 import { PlayerState, StudioSettings, Track } from '../types';
+import { GoogleAuthCard } from './GoogleAuthCard';
 import { PWAInstallButton } from './PwaInstallKit';
 
 interface YouTabProps {
@@ -9,6 +11,12 @@ interface YouTabProps {
   settings: StudioSettings;
   offlineCount: number;
   focusRemainingSec?: number | null;
+  authUser: User | null;
+  authLoading: boolean;
+  cloudSyncing: boolean;
+  onGoogleSignIn: () => void;
+  onGoogleSignOut: () => void;
+  onSyncCloudNow: () => void;
   onOpenFocusTimer: () => void;
   onOpenSettings: () => void;
   onOpenFxTab: () => void;
@@ -29,6 +37,12 @@ export function YouTab({
   settings,
   offlineCount,
   focusRemainingSec,
+  authUser,
+  authLoading,
+  cloudSyncing,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onSyncCloudNow,
   onOpenFocusTimer,
   onOpenSettings,
   onOpenFxTab,
@@ -81,19 +95,40 @@ export function YouTab({
           onClick={() => onOpenSheet('profile')}
           className="tap-press w-full flex items-center gap-3 text-left mb-3 cursor-pointer"
         >
-          <div className="w-[52px] h-[52px] rounded-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] text-xl font-extrabold flex items-center justify-center shrink-0">
-            {(settings.profileName || 'A').trim().charAt(0).toUpperCase()}
-          </div>
+          {authUser?.photoURL ? (
+            <img
+              src={authUser.photoURL}
+              alt={settings.profileName || 'Zynova User'}
+              className="w-[52px] h-[52px] rounded-full object-cover shrink-0 border-2 border-[#1ed760]/45"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className="w-[52px] h-[52px] rounded-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] text-xl font-extrabold flex items-center justify-center shrink-0">
+              {(settings.profileName || 'Z').trim().charAt(0).toUpperCase()}
+            </div>
+          )}
           <div className="flex-1 min-w-0">
             <div className="text-[17px] font-bold text-[var(--text-primary)] truncate">
-              {settings.profileName || 'Auvalys User'}
+              {settings.profileName || 'Zynova User'}
             </div>
             <div className="text-xs text-[var(--text-secondary)] truncate">
-              {settings.profileHandle || '@auvalys'} · Edit profil
+              {settings.profileHandle || '@zynova'} · Edit profil
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
         </button>
+
+        <div className="mb-3">
+          <GoogleAuthCard
+            user={authUser}
+            authLoading={authLoading}
+            syncing={cloudSyncing}
+            onSignIn={onGoogleSignIn}
+            onSignOut={onGoogleSignOut}
+            onSyncNow={onSyncCloudNow}
+            compact
+          />
+        </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <PWAInstallButton />
@@ -103,7 +138,7 @@ export function YouTab({
             className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-gradient-to-r from-[#1ed760] to-[#0ea5e9] text-[#041b0c] text-xs font-extrabold cursor-pointer whitespace-nowrap shadow-[0_6px_18px_rgba(30,215,96,0.28)]"
           >
             <Bot className="w-3.5 h-3.5" />
-            <span>Auralieys AI</span>
+            <span>Zynova AI</span>
           </button>
           <button
             type="button"
@@ -236,6 +271,108 @@ export function YouTab({
         </div>
       )}
 
+      {/* Zynova Wrapped — Statistik Mendengarkan Otomatis */}
+      {(() => {
+        const counts = state.playCounts || {};
+        const totalPlays = Object.values(counts).reduce((a, b) => a + b, 0);
+        const estimatedSec = tracks.reduce(
+          (sum, t) => sum + (counts[t.id] || 0) * Math.min(t.duration || 180, 300),
+          0
+        );
+        const totalSec = Math.max(state.todayListenSec, estimatedSec);
+        const totalHrs = (totalSec / 3600).toFixed(totalSec >= 3600 ? 1 : 0);
+        const totalMinsAll = Math.floor(totalSec / 60);
+
+        const moodWeights = new Map<string, number>();
+        for (const t of tracks) {
+          const w = counts[t.id] || (state.history.includes(t.id) ? 1 : 0);
+          if (w > 0 && t.mood) {
+            const cleanMood = t.mood.split('·')[0].trim();
+            if (cleanMood) moodWeights.set(cleanMood, (moodWeights.get(cleanMood) || 0) + w);
+          }
+        }
+        const topMood =
+          Array.from(moodWeights.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
+          (tracks[0]?.mood?.split('·')[0].trim() || 'Pop');
+
+        const top5 = tracks
+          .filter((t) => (counts[t.id] || 0) > 0)
+          .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0))
+          .slice(0, 5);
+
+        return (
+          <div className="rounded-[24px] p-4 border border-[#1ed760]/25 bg-gradient-to-br from-[#0f2419] via-[#0c1215] to-[#0b0d10] space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10.5px] font-bold tracking-[0.12em] uppercase text-[#1ed760]">
+                  Zynova Wrapped
+                </div>
+                <h2 className="text-[18px] font-extrabold tracking-tight text-white">
+                  Statistik Mendengarkan
+                </h2>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-[#1ed760]/15 text-[#1ed760] text-[10.5px] font-bold tabular-nums">
+                {totalPlays}× putar
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-[16px] bg-white/[0.05] border border-white/[0.07] px-3 py-2.5">
+                <div className="text-[10.5px] font-semibold text-white/55">Total Dengar</div>
+                <div className="text-[20px] font-extrabold text-white tabular-nums mt-0.5">
+                  {totalSec >= 3600 ? `${totalHrs} jam` : `${totalMinsAll} mnt`}
+                </div>
+              </div>
+              <div className="rounded-[16px] bg-white/[0.05] border border-white/[0.07] px-3 py-2.5">
+                <div className="text-[10.5px] font-semibold text-white/55">Genre Favorit</div>
+                <div className="text-[16px] font-extrabold text-[#1ed760] truncate mt-1">
+                  {topMood}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[10.5px] font-bold tracking-[0.06em] uppercase text-white/50 px-0.5">
+                Top 5 Paling Sering Diputar
+              </div>
+              {top5.length === 0 ? (
+                <p className="text-xs text-white/55 px-0.5 py-2">
+                  Putar beberapa lagu untuk melihat peringkat 5 lagu teratasmu.
+                </p>
+              ) : (
+                <div className="divide-y divide-white/[0.06]">
+                  {top5.map((t, idx) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onPlayTrack(t.id, 'Zynova Wrapped')}
+                      className="tap-press w-full flex items-center gap-2.5 py-2 text-left cursor-pointer"
+                    >
+                      <span className="w-5 text-[12px] font-extrabold text-[#1ed760] tabular-nums shrink-0 text-center">
+                        {idx + 1}
+                      </span>
+                      <img
+                        src={t.cover}
+                        alt={t.title}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-lg object-cover shrink-0 border border-white/10"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-bold text-white truncate">{t.title}</div>
+                        <div className="text-[10.5px] text-white/55 truncate">{t.artist}</div>
+                      </div>
+                      <span className="text-[11px] font-bold text-white/65 tabular-nums shrink-0">
+                        {counts[t.id]}×
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Aktivitas 2x2 Grid */}
       <div>
         <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
@@ -335,7 +472,7 @@ export function YouTab({
           <div className="absolute inset-0 bg-gradient-to-br from-[#2e77e6]/78 via-[#1d4ed8]/68 to-[#090d1a]/95" />
           <div className="relative z-[1]">
             <p className="text-[10.5px] font-bold tracking-[0.1em] uppercase text-blue-100/90 mb-1">
-              Auvalys Studio
+              Zynova
             </p>
             <div className="text-[22px] font-extrabold tracking-[-0.02em] leading-tight">
               {tracks.length} lagu · {state.likes.length} favorit

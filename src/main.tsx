@@ -1,10 +1,50 @@
 import {createRoot} from 'react-dom/client';
-import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
+import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
 
-if (typeof window !== 'undefined') {
-  registerSW({immediate: true});
+declare global {
+  interface Window {
+    __ZYNOVA_MOUNTED__?: boolean;
+  }
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+if (typeof window !== 'undefined') {
+  if (import.meta.env.DEV) {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+    }
+    if ('caches' in window) {
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {});
+    }
+  } else {
+    import('virtual:pwa-register')
+      .then(({ registerSW }) => {
+        registerSW({
+          immediate: true,
+          onRegisteredSW(_swUrl, r) {
+            r?.update().catch(() => {});
+          },
+        });
+      })
+      .catch(() => {});
+  }
+}
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
+  if (typeof window !== 'undefined') {
+    window.__ZYNOVA_MOUNTED__ = true;
+  }
+}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Download,
@@ -11,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { formatTime } from '../data';
-import { AiSongSpec, composeAndSynthesizeAiSong } from '../services/aiMusicSynth';
+import {
+  AiSongSpec,
+  AiVocalVoice,
+  composeAndSynthesizeAiSong,
+} from '../services/aiMusicSynth';
 import { Track } from '../types';
 
 interface AiSongStudioModalProps {
@@ -31,6 +35,15 @@ const GENRE_OPTIONS = [
   { id: 'Phonk Drift', label: 'Phonk' },
   { id: 'Akustik Senja', label: 'Akustik' },
 ] as const;
+
+const VOICE_OPTIONS: Array<{ id: AiVocalVoice; label: string; desc: string }> = [
+  { id: 'Kore', label: 'Kore', desc: 'Wanita Cerah' },
+  { id: 'Zephyr', label: 'Zephyr', desc: 'Wanita Lembut' },
+  { id: 'Puck', label: 'Puck', desc: 'Pria Pop' },
+  { id: 'Charon', label: 'Charon', desc: 'Pria Hangat' },
+  { id: 'Fenrir', label: 'Fenrir', desc: 'Pria Enerjik' },
+  { id: 'none', label: 'Instrumen', desc: 'Tanpa Vokal' },
+];
 
 const MOOD_OPTIONS = [
   'Santai & Hangat',
@@ -61,19 +74,28 @@ export function AiSongStudioModal({
   const [mood, setMood] = useState<string>('Santai & Hangat');
   const [tempoMode, setTempoMode] = useState<'pelan' | 'sedang' | 'cepat'>('sedang');
   const [durationSec, setDurationSec] = useState<number>(45);
-  const [composerName, setComposerName] = useState<string>(artistName || 'Auralieys Studio');
+  const [vocalVoice, setVocalVoice] = useState<AiVocalVoice>('Kore');
+  const [composerName, setComposerName] = useState<string>(artistName || 'Zynova Studio');
 
-  const [stepPhase, setStepPhase] = useState<'idle' | 'composing' | 'rendering' | 'done'>('idle');
+  const [stepPhase, setStepPhase] = useState<'idle' | 'composing' | 'vocals' | 'rendering' | 'done'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [vocalWarning, setVocalWarning] = useState<string | null>(null);
+  const [hasVocalsResult, setHasVocalsResult] = useState(false);
   const [resultTrack, setResultTrack] = useState<Track | null>(null);
   const [resultSpec, setResultSpec] = useState<AiSongSpec | null>(null);
   const [peakBars, setPeakBars] = useState<number[]>([]);
   const [wavBlob, setWavBlob] = useState<Blob | null>(null);
   const [savedLib, setSavedLib] = useState(false);
 
+  useEffect(() => {
+    if (open && artistName && composerName === 'Zynova Studio') {
+      setComposerName(artistName);
+    }
+  }, [open, artistName, composerName]);
+
   if (!open) return null;
 
-  const isBusy = stepPhase === 'composing' || stepPhase === 'rendering';
+  const isBusy = stepPhase === 'composing' || stepPhase === 'vocals' || stepPhase === 'rendering';
 
   const handleGenerate = async () => {
     const cleanPrompt = prompt.trim();
@@ -82,32 +104,36 @@ export function AiSongStudioModal({
       return;
     }
     setErrorMsg(null);
+    setVocalWarning(null);
+    setHasVocalsResult(false);
     setSavedLib(false);
     setResultTrack(null);
     setStepPhase('composing');
 
     try {
-      // Visual milestone hint as rendering starts cleanly inside composeAndSynthesizeAiSong
-      const timer = window.setTimeout(() => {
-        setStepPhase((p) => (p === 'composing' ? 'rendering' : p));
-      }, 1400);
-
       const res = await composeAndSynthesizeAiSong({
         prompt: cleanPrompt,
         genre,
         mood,
         tempoMode,
         durationSec,
-        artistName: composerName.trim() || artistName || 'Auralieys Studio',
+        artistName: composerName.trim() || artistName || 'Zynova Studio',
+        vocalVoice,
+        onPhase: (phase) => setStepPhase(phase),
       });
-      window.clearTimeout(timer);
 
       setResultTrack(res.track);
       setResultSpec(res.spec);
       setPeakBars(res.peakBars);
       setWavBlob(res.wavBlob);
+      setHasVocalsResult(res.hasVocals);
+      if (res.vocalWarning) setVocalWarning(res.vocalWarning);
       setStepPhase('done');
-      onToast(`Lagu AI "${res.track.title}" siap diputar!`);
+      onToast(
+        res.hasVocals
+          ? `Lagu AI "${res.track.title}" dengan vokal ${vocalVoice} siap diputar!`
+          : `Lagu AI "${res.track.title}" siap diputar!`
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal membuat lagu dengan AI.';
       setErrorMsg(msg);
@@ -120,7 +146,7 @@ export function AiSongStudioModal({
     const url = URL.createObjectURL(wavBlob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${resultTrack.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'auralieys-ai'}.wav`;
+    a.download = `${resultTrack.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'zynova-ai'}.wav`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -153,7 +179,7 @@ export function AiSongStudioModal({
               Studio Lagu AI
             </h2>
             <p className="text-[11px] text-[var(--text-secondary)] truncate">
-              Ciptakan musik stereo + lirik orisinal
+              Ciptakan musik stereo + vokal nyanyi &amp; lirik AI
             </p>
           </div>
         </div>
@@ -303,6 +329,38 @@ export function AiSongStudioModal({
           </div>
 
           <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
+              Vokal Penyanyi AI
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {VOICE_OPTIONS.map((v) => {
+                const active = vocalVoice === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setVocalVoice(v.id)}
+                    className={`tap-press px-3 py-1.5 rounded-2xl text-left whitespace-nowrap shrink-0 cursor-pointer border ${
+                      active
+                        ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
+                        : 'bg-[var(--bg-main)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <div className="text-[11.5px] font-extrabold leading-tight">{v.label}</div>
+                    <div
+                      className={`text-[10px] leading-tight ${
+                        active ? 'text-[#051b0c]/75 font-semibold' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {v.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
               Nama Pencipta / Artis
             </label>
@@ -311,7 +369,7 @@ export function AiSongStudioModal({
               maxLength={36}
               value={composerName}
               onChange={(e) => setComposerName(e.target.value)}
-              placeholder="Nama kamu atau Auralieys Studio"
+              placeholder="Nama kamu atau Zynova Studio"
               className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-[#1ed760]"
             />
           </div>
@@ -336,7 +394,9 @@ export function AiSongStudioModal({
               <span>
                 {stepPhase === 'composing'
                   ? 'Merancang melodi & lirik dengan AI...'
-                  : 'Merender audio studio stereo WAV...'}
+                  : stepPhase === 'vocals'
+                  ? `Merekam suara vokal AI (${vocalVoice})...`
+                  : 'Menggabungkan vokal & musik WAV...'}
               </span>
             </>
           ) : (
@@ -358,7 +418,7 @@ export function AiSongStudioModal({
               />
               <div className="flex-1 min-w-0">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#1ed760]">
-                  Lagu Orisinal AI Siap
+                  {hasVocalsResult ? `Lagu + Vokal AI (${vocalVoice}) Siap` : 'Lagu Instrumental AI Siap'}
                 </div>
                 <h3 className="text-[16px] font-extrabold truncate leading-tight mt-0.5">
                   {resultTrack.title}
@@ -369,6 +429,12 @@ export function AiSongStudioModal({
               </div>
               <Music2 className="w-5 h-5 text-white/35 shrink-0" />
             </div>
+
+            {vocalWarning && (
+              <div className="rounded-xl bg-amber-500/15 border border-amber-400/35 px-3 py-2 text-[11px] font-medium text-amber-200 leading-snug">
+                {vocalWarning}
+              </div>
+            )}
 
             {/* Synthesized Waveform Preview */}
             {peakBars.length > 0 && (
@@ -404,6 +470,7 @@ export function AiSongStudioModal({
                 onClick={() => {
                   if (!savedLib) {
                     onSaveToLibrary(resultTrack);
+                    onDownloadOffline(resultTrack);
                     setSavedLib(true);
                   }
                   onPlayTrack(resultTrack);
@@ -420,6 +487,7 @@ export function AiSongStudioModal({
                 disabled={savedLib}
                 onClick={() => {
                   onSaveToLibrary(resultTrack);
+                  onDownloadOffline(resultTrack);
                   setSavedLib(true);
                 }}
                 className={`tap-press py-2.5 px-2 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer border ${
@@ -437,9 +505,9 @@ export function AiSongStudioModal({
                 onClick={() => {
                   if (!savedLib) {
                     onSaveToLibrary(resultTrack);
+                    onDownloadOffline(resultTrack);
                     setSavedLib(true);
                   }
-                  onDownloadOffline(resultTrack);
                   handleExportDirectWav();
                 }}
                 className="tap-press py-2.5 px-2 rounded-full bg-white/10 border border-white/15 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"

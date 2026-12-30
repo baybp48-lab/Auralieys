@@ -124,7 +124,7 @@ export function PWAInstallButton() {
                 <span className="w-8 h-8 rounded-full bg-[#1ed760]/20 text-[#1ed760] flex items-center justify-center">
                   <Smartphone className="w-4 h-4" />
                 </span>
-                <h3 className="text-base font-extrabold">Pasang Auvalys di HP</h3>
+                <h3 className="text-base font-extrabold">Pasang Zynova di HP</h3>
               </div>
               <button
                 type="button"

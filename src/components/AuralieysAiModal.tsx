@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { SoundStyleId } from '../types';
+import { apiUrl } from '../services/apiConfig';
 
 export interface AiAction {
   type: string;
@@ -43,7 +44,7 @@ interface AuralieysAiModalProps {
 
 const STARTER_PROMPTS = [
   'Cara bikin suara bass nendang & kencang?',
-  'Jelaskan fitur lengkap Auralieys Studio',
+  'Jelaskan fitur lengkap Zynova',
   'Cara download lagu supaya bisa diputar offline?',
   'Rekomendasi lagu buat main game / santai malam',
 ];
@@ -58,7 +59,7 @@ export function AuralieysAiModal({
     {
       id: 'welcome',
       role: 'model',
-      text: 'Halo! Aku Auralieys AI. Tanya aku apa saja soal cara memaksimalkan audio, equalizer, download musik offline, playlist Spotify, atau minta rekomendasi lagu!',
+      text: 'Halo! Aku Zynova AI. Tanya aku apa saja soal cara memaksimalkan audio, equalizer, download musik offline, playlist Spotify, atau minta rekomendasi lagu!',
       actions: [
         { type: 'boost_power', label: 'Aktifkan Suara Besar' },
         { type: 'set_style', label: 'Coba Gaya Keliling 8D', payload: 'keliling' },
@@ -81,48 +82,117 @@ export function AuralieysAiModal({
     const clean = (textToSend ?? input).trim();
     if (!clean || loading) return;
 
+    const priorHistory = messages
+      .filter((m) => m.id !== 'welcome' && !m.isError)
+      .slice(-6)
+      .map((m) => ({ role: m.role, text: m.text }));
+
     const userMsg: ChatMsg = {
       id: `u-${Date.now()}`,
       role: 'user',
       text: clean,
     };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    setMessages((prev) => [...prev, userMsg]);
     if (!textToSend) setInput('');
     setLoading(true);
 
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 50000);
+    const bodyStr = JSON.stringify({
+      message: clean,
+      history: priorHistory,
+      appContext,
+    });
+
+    const primaryUrl = apiUrl('/api/ai/chat');
+    const candidateUrls =
+      primaryUrl !== '/api/ai/chat' ? [primaryUrl, '/api/ai/chat'] : [primaryUrl];
+
     try {
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: clean,
-          history: nextHistory
-            .filter((m) => m.id !== 'welcome' && !m.isError)
-            .slice(-6)
-            .map((m) => ({ role: m.role, text: m.text })),
-          appContext,
-        }),
-      });
-      const data = (await res.json()) as {
-        reply?: string;
-        actions?: AiAction[];
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || 'Auralieys AI sedang sibuk, coba lagi.');
+      let lastErr: Error | null = null;
+      let succeeded = false;
+
+      for (let attempt = 0; attempt < 2 && !succeeded; attempt++) {
+        const targetUrl = candidateUrls[Math.min(attempt, candidateUrls.length - 1)];
+        try {
+          const res = await fetch(targetUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: bodyStr,
+          });
+          const ct = res.headers.get('content-type') || '';
+          const rawText = await res.text();
+          let data: { reply?: string; actions?: AiAction[]; error?: string } = {};
+          const trimmed = rawText.trim();
+          const looksHtml = trimmed.toLowerCase().startsWith('<!doctype') || trimmed.toLowerCase().startsWith('<html');
+
+          if (!looksHtml && (ct.includes('application/json') || trimmed.startsWith('{'))) {
+            try {
+              data = JSON.parse(rawText) as { reply?: string; actions?: AiAction[]; error?: string };
+            } catch {
+              data = {};
+            }
+          }
+
+          if (looksHtml) {
+            lastErr = new Error(
+              'Layanan Zynova AI belum terhubung ke server backend. Pastikan koneksi aktif atau muat ulang aplikasi.'
+            );
+            continue;
+          }
+
+          if (!res.ok) {
+            const msg = data.error || 'Zynova AI sedang sibuk, coba kirim ulang ya.';
+            if (res.status >= 500 && attempt === 0) {
+              lastErr = new Error(msg);
+              await new Promise((r) => window.setTimeout(r, 700));
+              continue;
+            }
+            throw new Error(msg);
+          }
+
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `ai-${Date.now()}`,
+              role: 'model',
+              text: data.reply || 'Siap membantu!',
+              actions: Array.isArray(data.actions) ? data.actions : [],
+            },
+          ]);
+          succeeded = true;
+        } catch (innerErr: unknown) {
+          if (innerErr instanceof Error && innerErr.name === 'AbortError') {
+            throw innerErr;
+          }
+          const rawMsg = innerErr instanceof Error ? innerErr.message : '';
+          const isNetErr = /failed to fetch|networkerror|load failed/i.test(rawMsg);
+          lastErr = isNetErr
+            ? new Error(
+                'Koneksi ke server Zynova AI terputus. Cek internet lalu tekan "Coba lagi".'
+              )
+            : innerErr instanceof Error
+            ? innerErr
+            : new Error('Gagal menghubungi Zynova AI.');
+          if (attempt === 0) {
+            await new Promise((r) => window.setTimeout(r, 700));
+            continue;
+          }
+          throw lastErr;
+        }
       }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-${Date.now()}`,
-          role: 'model',
-          text: data.reply || 'Siap membantu!',
-          actions: Array.isArray(data.actions) ? data.actions : [],
-        },
-      ]);
+      if (!succeeded && lastErr) {
+        throw lastErr;
+      }
     } catch (err: unknown) {
-      const errText = err instanceof Error ? err.message : 'Gagal menghubungi Auralieys AI.';
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const errText = isAbort
+        ? 'Waktu tunggu Zynova AI habis. Coba kirim ulang pertanyaanmu.'
+        : /failed to fetch|networkerror|load failed/i.test(rawMsg)
+        ? 'Koneksi ke server Zynova AI terputus. Cek internet lalu tekan "Coba lagi".'
+        : rawMsg || 'Gagal menghubungi Zynova AI.';
       setMessages((prev) => [
         ...prev,
         {
@@ -133,7 +203,15 @@ export function AuralieysAiModal({
         },
       ]);
     } finally {
+      window.clearTimeout(timer);
       setLoading(false);
+    }
+  };
+
+  const retryLastPrompt = () => {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    if (lastUser && !loading) {
+      sendMessage(lastUser.text);
     }
   };
 
@@ -159,7 +237,7 @@ export function AuralieysAiModal({
           </div>
           <div className="min-w-0">
             <h2 className="text-[16px] font-extrabold tracking-tight text-[var(--text-primary)] truncate">
-              Auralieys AI
+              Zynova AI
             </h2>
             <p className="text-[11px] text-[var(--text-secondary)] truncate">
               Asisten Pintar Musik &amp; Fitur Aplikasi
@@ -174,7 +252,7 @@ export function AuralieysAiModal({
                 {
                   id: 'welcome',
                   role: 'model',
-                  text: 'Percakapan dibersihkan. Silakan tanya apa saja tentang Auralieys Studio!',
+                  text: 'Percakapan dibersihkan. Silakan tanya apa saja tentang Zynova!',
                   actions: [{ type: 'boost_power', label: 'Aktifkan Suara Besar' }],
                 },
               ])
@@ -187,7 +265,7 @@ export function AuralieysAiModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup Auralieys AI"
+            aria-label="Tutup Zynova AI"
             className="tap-press w-10 h-10 rounded-full auv-card text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -216,6 +294,16 @@ export function AuralieysAiModal({
             >
               {m.text}
             </div>
+            {m.isError && (
+              <button
+                type="button"
+                onClick={retryLastPrompt}
+                disabled={loading}
+                className="tap-press mt-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/16 border border-white/15 text-[11px] font-bold text-white cursor-pointer disabled:opacity-45"
+              >
+                Coba lagi
+              </button>
+            )}
             {m.actions && m.actions.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-2 max-w-[92%]">
                 {m.actions.map((act, idx) => (
@@ -238,7 +326,7 @@ export function AuralieysAiModal({
           <div className="flex items-start">
             <div className="auv-card rounded-[20px] rounded-bl-md px-3.5 py-2.5 inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
               <Loader2 className="w-3.5 h-3.5 text-[#1ed760] animate-spin" />
-              <span>Auralieys AI sedang berpikir...</span>
+              <span>Zynova AI sedang berpikir...</span>
             </div>
           </div>
         )}
@@ -285,7 +373,7 @@ export function AuralieysAiModal({
           <button
             type="submit"
             disabled={!input.trim() || loading}
-            aria-label="Kirim pertanyaan ke Auralieys AI"
+            aria-label="Kirim pertanyaan ke Zynova AI"
             className="tap-press w-10 h-10 rounded-full bg-[#1ed760] text-[#041b0c] flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-45"
           >
             <ArrowUp className="w-4 h-4 stroke-[2.5]" />

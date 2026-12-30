@@ -29,9 +29,19 @@ import {
   Clock,
   Heart,
   TrendingUp,
+  Video,
+  ListMusic,
+  Radio,
 } from 'lucide-react';
 import { formatIndonesianDate, formatTime } from '../data';
-import { HOME_CATEGORIES, HomeCategory, searchOnlineSongs } from '../services/musicSearch';
+import {
+  HOME_CATEGORIES,
+  HomeCategory,
+  fetchSoundFreelyLofiTracks,
+  searchOnlineSongs,
+  getYouTubeMusicRecommendations,
+} from '../services/musicSearch';
+import { POPULAR_COMMUNITY_PLAYLISTS, POPULAR_TRACKS } from '../services/popularPlaylists';
 import { PlayerState, Playlist, StudioSettings, Track } from '../types';
 import { WaveformDots } from './SharedUI';
 
@@ -55,6 +65,9 @@ interface HomeTabProps {
   onDeleteTrack: (trackId: string) => void;
   onOpenTrackMenu: (trackId: string) => void;
   onOpenPlaylist: (playlistId: string) => void;
+  loadingCommunityId?: string | null;
+  onPlayPlaylist?: (playlist: Playlist, shuffle: boolean) => void;
+  onSaveCommunityPlaylist?: (playlist: Playlist) => void;
   onOpenSpotifyImport: () => void;
   onOpenAudioFileImport: () => void;
   onOpenSongStudio: () => void;
@@ -110,6 +123,9 @@ export function HomeTab({
   onDeleteTrack,
   onOpenTrackMenu,
   onOpenPlaylist,
+  loadingCommunityId,
+  onPlayPlaylist,
+  onSaveCommunityPlaylist,
   onOpenSpotifyImport,
   onOpenAudioFileImport,
   onOpenSongStudio,
@@ -125,6 +141,46 @@ export function HomeTab({
   const [shelfData, setShelfData] = useState<Record<string, Track[]>>({});
   const [shelfLoading, setShelfLoading] = useState<Record<string, boolean>>({});
   const [shelfError, setShelfError] = useState<Record<string, boolean>>({});
+  const [ytRecs, setYtRecs] = useState<Array<{
+    id: string;
+    title: string;
+    artist: string;
+    duration: number;
+    cover: string;
+    audioUrl: string;
+    previewUrl: string;
+    videoUrl: string;
+    embedUrl: string;
+    mood: string;
+    isYouTubeMusic: boolean;
+  }>>([]);
+
+  useEffect(() => {
+    getYouTubeMusicRecommendations().then(setYtRecs).catch(() => {});
+  }, []);
+
+  const [sfOpen, setSfOpen] = useState(false);
+  const [sfTracks, setSfTracks] = useState<Track[]>([]);
+  const [sfLoading, setSfLoading] = useState(false);
+  const [sfError, setSfError] = useState(false);
+
+  const handleToggleSoundFreely = useCallback(async () => {
+    const next = !sfOpen;
+    setSfOpen(next);
+    if (next && sfTracks.length === 0) {
+      setSfLoading(true);
+      setSfError(false);
+      try {
+        const list = await fetchSoundFreelyLofiTracks('lofi', 5);
+        setSfTracks(list);
+        if (list.length === 0) setSfError(true);
+      } catch {
+        setSfError(true);
+      } finally {
+        setSfLoading(false);
+      }
+    }
+  }, [sfOpen, sfTracks.length]);
 
   const todayStr = formatIndonesianDate();
   const greeting = getGreeting();
@@ -187,14 +243,14 @@ export function HomeTab({
               {greeting} · {todayStr}
             </p>
             <h1 className="text-[31px] font-extrabold tracking-[-0.03em] leading-none text-[var(--text-primary)]">
-              Auvalys
+              Zynova
             </h1>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onOpenAi}
-              aria-label="Buka Auralieys AI"
+              aria-label="Buka Zynova AI"
               className="tap-press auv-card inline-flex items-center gap-1 px-3 h-10 rounded-full text-[#1ed760] text-xs font-extrabold cursor-pointer"
             >
               <Bot className="w-4 h-4" />
@@ -301,144 +357,340 @@ export function HomeTab({
         )}
       </div>
 
-      {/* Studio Lagu AI + Playlist Cerdas Quick Hub */}
+      {/* YouTube Music & Paling Populer Hub */}
       {!q && activeCatId === 'all' && (() => {
-        const playCounts = state.playCounts || {};
-        const playedCount = allKnownTracks.filter((t) => (playCounts[t.id] || 0) > 0).length;
-        const topTrackCount = playedCount > 0 ? playedCount : Math.min(allKnownTracks.length, 6);
-        const aiTrackCount = allKnownTracks.filter((t) => t.isAiGenerated).length;
-        const favCount = allKnownTracks.filter((t) => state.likes.includes(t.id)).length;
-        const recentCount = state.history.filter((id) => allKnownTracks.some((t) => t.id === id)).length;
-
         return (
-          <div className="space-y-3">
-            {/* Highlight Cards: Bikin Lagu AI & Layar Ambien */}
-            <div className="grid grid-cols-[1.45fr_1fr] gap-2.5">
-              <button
-                type="button"
-                onClick={onOpenSongStudio}
-                className="tap-press relative overflow-hidden rounded-[22px] p-3.5 text-left bg-gradient-to-br from-[#10291c] via-[#0f172a] to-[#221338] border border-[#1ed760]/35 text-white cursor-pointer shadow-[0_12px_28px_rgba(0,0,0,0.35)]"
-              >
-                <div className="flex items-center gap-2 mb-1.5">
-                  <span className="w-7 h-7 rounded-xl bg-[#1ed760] text-[#051b0c] flex items-center justify-center shrink-0">
-                    <Wand2 className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#1ed760]">
-                    Studio Musik AI
-                  </span>
+          <div className="space-y-4">
+            {/* Rekomendasi YouTube Music & Video Klip */}
+            {ytRecs.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-end justify-between gap-2">
+                  <div>
+                    <h2 className="text-[17px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)] flex items-center gap-2">
+                      <Video className="w-[17px] h-[17px] text-red-400 shrink-0" />
+                      <span>YouTube Music</span>
+                    </h2>
+                    <p className="text-[11.5px] text-[var(--text-secondary)] mt-0.5">
+                      Rekomendasi pilihan dengan mode video klip &amp; gambar
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenOnlineSearch('lagu indonesia terbaru')}
+                    className="tap-press text-[11.5px] font-semibold text-[var(--text-secondary)] hover:text-[#1ed760] shrink-0 cursor-pointer"
+                  >
+                    Cari
+                  </button>
                 </div>
-                <div className="text-[14px] font-extrabold leading-tight">
-                  Bikin Lagu Sendiri
+                <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
+                  {ytRecs.map((rec) => (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => {
+                        const mapYtRec = (r: (typeof ytRecs)[number]): Track => ({
+                          id: r.id,
+                          title: r.title,
+                          artist: r.artist,
+                          mood: r.mood,
+                          duration: r.duration,
+                          c1: '#ff0000',
+                          c2: '#161821',
+                          shape: 'wave',
+                          cover: r.cover,
+                          tag: 'baru',
+                          audioUrl: r.audioUrl,
+                          previewUrl: r.previewUrl,
+                          videoUrl: r.videoUrl,
+                          embedUrl: r.embedUrl,
+                          mediaViewMode: 'video',
+                          isYouTubeMusic: true,
+                          isPreviewOnly: true,
+                          fullResolved: false,
+                          isCustom: false,
+                          synth: { bpm: 110, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' },
+                          lyrics: [
+                            { t: 0, text: `${r.title} — ${r.artist}` },
+                            { t: 25, text: 'Ketuk tombol Gambar/Video di pemutar untuk beralih tampilan' },
+                          ],
+                        });
+                        const tr = mapYtRec(rec);
+                        onPlayShelfTrack(
+                          tr,
+                          ytRecs.map(mapYtRec),
+                          'YouTube Music'
+                        );
+                      }}
+                      className="tap-press w-[166px] shrink-0 text-left cursor-pointer group space-y-2"
+                    >
+                      <div className="relative w-full aspect-video rounded-[14px] overflow-hidden bg-[var(--bg-elevated)] shadow-[0_10px_28px_rgba(0,0,0,0.32)]">
+                        <img
+                          src={rec.cover}
+                          alt={rec.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
+                      </div>
+                      <div className="px-0.5">
+                        <div className="text-[13px] font-bold text-[var(--text-primary)] truncate leading-snug">
+                          {rec.title}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                          {rec.artist} · Video klip
+                        </div>
+                      </div>
+                    </button>
+                  ))}
                 </div>
-                <div className="text-[11px] text-white/70 mt-0.5 truncate">
-                  Tulis ide · Lirik &amp; audio .WAV siap putar
-                </div>
-              </button>
+              </div>
+            )}
 
-              <button
-                type="button"
-                onClick={onOpenStandby}
-                className="tap-press relative overflow-hidden rounded-[22px] p-3.5 text-left auv-card border-white/15 cursor-pointer flex flex-col justify-between"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="w-7 h-7 rounded-xl bg-sky-500/20 text-sky-400 border border-sky-500/30 flex items-center justify-center">
-                    <Clock className="w-3.5 h-3.5" />
-                  </span>
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400/80" />
+            {/* Playlist Populer Orang-Orang (Komunitas) — tidak masuk Pustaka kecuali dipilih pengguna */}
+            <div className="space-y-3 border-t border-white/[0.06] pt-6">
+              <div className="flex items-end justify-between gap-2">
+                <div>
+                  <h2 className="text-[17px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)] flex items-center gap-2">
+                    <TrendingUp className="w-[17px] h-[17px] text-[#1ed760] shrink-0" />
+                    <span>Playlist Populer</span>
+                  </h2>
+                  <p className="text-[11.5px] text-[var(--text-secondary)] mt-0.5">
+                    Kurasi populer pilihan pendengar — ketuk putar atau simpan ke Pustaka
+                  </p>
                 </div>
-                <div className="mt-2">
-                  <div className="text-[13px] font-extrabold text-[var(--text-primary)] leading-tight">
-                    Layar Ambien
-                  </div>
-                  <div className="text-[10.5px] text-[var(--text-secondary)] mt-0.5 truncate">
-                    Jam besar estetik
-                  </div>
-                </div>
-              </button>
+              </div>
+
+              <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
+                {POPULAR_COMMUNITY_PLAYLISTS.map((pl) => {
+                  const isSaved = playlists.some(
+                    (p) => p.id === pl.id || p.name.toLowerCase() === pl.name.toLowerCase()
+                  );
+                  const isLoadingPl = loadingCommunityId === pl.id;
+                  const savedMatch = playlists.find(
+                    (p) => p.id === pl.id || p.name.toLowerCase() === pl.name.toLowerCase()
+                  );
+                  const displayCount =
+                    savedMatch && savedMatch.trackIds.length >= 50
+                      ? savedMatch.trackIds.length
+                      : pl.countDisplay || pl.targetCount || 100;
+                  return (
+                    <div
+                      key={pl.id}
+                      onClick={() => {
+                        if (isLoadingPl) return;
+                        if (onPlayPlaylist) {
+                          onPlayPlaylist(pl, false);
+                        } else if (onSaveCommunityPlaylist) {
+                          onSaveCommunityPlaylist(pl);
+                        }
+                      }}
+                      className="tap-press w-[156px] shrink-0 text-left cursor-pointer group flex flex-col"
+                    >
+                      <div className="relative w-full aspect-square rounded-[16px] overflow-hidden mb-2 bg-[var(--bg-elevated)] shadow-[0_12px_28px_rgba(0,0,0,0.34)]">
+                        {pl.cover ? (
+                          <img
+                            src={pl.cover}
+                            alt={pl.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1ed760]/25 to-emerald-950/60 text-[#1ed760]">
+                            <ListMusic className="w-9 h-9" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
+                        <button
+                          type="button"
+                          disabled={isLoadingPl}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSaveCommunityPlaylist?.(pl);
+                          }}
+                          aria-label={isSaved ? `${pl.name} tersimpan` : `Simpan ${pl.name}`}
+                          title={isSaved ? 'Sudah tersimpan — buka playlist' : 'Simpan ke Pustaka'}
+                          className={`tap-press absolute top-2 right-2 h-7 px-2 rounded-full text-[10.5px] font-bold flex items-center gap-1 backdrop-blur-md border cursor-pointer transition-colors disabled:opacity-80 ${
+                            isSaved
+                              ? 'bg-[#1ed760]/90 text-[#051b0c] border-[#1ed760]'
+                              : 'bg-black/55 text-white border-white/15 hover:bg-black/75'
+                          }`}
+                        >
+                          {isLoadingPl ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : isSaved ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Plus className="w-3 h-3" />
+                          )}
+                          <span>{isLoadingPl ? 'Memuat' : isSaved ? 'Disimpan' : 'Ambil'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isLoadingPl}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPlayPlaylist?.(pl, false);
+                          }}
+                          aria-label={`Putar ${pl.name}`}
+                          className="tap-press absolute bottom-2 right-2 w-9 h-9 rounded-full bg-[#1ed760] text-[#051b0c] flex items-center justify-center shadow-lg hover:scale-105 transition-transform cursor-pointer disabled:opacity-80"
+                        >
+                          {isLoadingPl ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          )}
+                        </button>
+                      </div>
+                      <div className="px-0.5">
+                        <div className="text-[13px] font-bold text-[var(--text-primary)] leading-snug line-clamp-1">
+                          {pl.name}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                          {pl.author || 'Komunitas'} · {displayCount} lagu
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Playlist Cerdas Otomatis */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[15.5px] font-extrabold tracking-[-0.02em] text-[var(--text-primary)]">
-                  Playlist Cerdas
-                </h2>
-                <span className="text-[11px] text-[var(--text-secondary)]">
-                  Otomatis dari aktivitasmu
-                </span>
+            {/* Playlist Pilihan Kamu (kosong sampai pengguna memilih/mengimpor sendiri) */}
+            {playlists.length > 0 ? (
+              <div className="space-y-3 border-t border-white/[0.06] pt-6">
+                <div className="flex items-end justify-between gap-2">
+                  <div>
+                    <h2 className="text-[17px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)] flex items-center gap-2">
+                      <ListMusic className="w-[17px] h-[17px] text-[#1ed760] shrink-0" />
+                      <span>Playlist Kamu</span>
+                    </h2>
+                    <p className="text-[11.5px] text-[var(--text-secondary)] mt-0.5">
+                      Playlist yang sudah kamu buat atau impor
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                  {playlists.slice(0, 6).map((pl) => {
+                    const songCount = pl.trackIds.length > 0 ? pl.trackIds.length : (pl.countDisplay || 0);
+                    return (
+                      <div
+                        key={pl.id}
+                        onClick={() => onOpenPlaylist(pl.id)}
+                        className="tap-press text-left cursor-pointer group flex flex-col"
+                      >
+                        <div className="relative w-full aspect-square rounded-[16px] overflow-hidden mb-2.5 bg-[var(--bg-elevated)] shadow-[0_12px_28px_rgba(0,0,0,0.34)]">
+                          {pl.cover ? (
+                            <img
+                              src={pl.cover}
+                              alt={pl.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1ed760]/25 to-emerald-950/60 text-[#1ed760]">
+                              <ListMusic className="w-9 h-9" />
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onPlayPlaylist) {
+                                onPlayPlaylist(pl, false);
+                              } else {
+                                onOpenPlaylist(pl.id);
+                              }
+                            }}
+                            aria-label={`Putar ${pl.name}`}
+                            className="tap-press absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-[#1ed760] text-[#051b0c] flex items-center justify-center shadow-lg hover:scale-105 transition-transform cursor-pointer"
+                          >
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          </button>
+                        </div>
+                        <div className="px-0.5">
+                          <div className="text-[13px] font-bold text-[var(--text-primary)] leading-snug line-clamp-1">
+                            {pl.name}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                            {pl.author || 'Kamu'} · {songCount} lagu
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenPlaylist('smart:top')}
-                  className="tap-press rounded-[18px] p-3 text-left bg-gradient-to-br from-emerald-600/25 via-emerald-950/35 to-black/40 border border-emerald-400/25 cursor-pointer flex items-center gap-2.5"
-                >
-                  <span className="w-9 h-9 rounded-xl bg-emerald-500/25 text-emerald-300 flex items-center justify-center shrink-0">
-                    <TrendingUp className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-extrabold text-[var(--text-primary)] truncate">
-                      Sering Diputar
-                    </div>
-                    <div className="text-[10.5px] text-[var(--text-secondary)] tabular-nums truncate">
-                      {topTrackCount} lagu teratas
-                    </div>
-                  </div>
-                </button>
+            ) : null}
 
+            {/* Lagu Populer Indonesia (Paling Sering Diputar) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-[15.5px] font-extrabold tracking-[-0.02em] text-[var(--text-primary)]">
+                    Lagu Populer Paling Sering Diputar
+                  </h2>
+                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                    Lagu hits teratas siap diputar penuh
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => onOpenPlaylist('smart:ai')}
-                  className="tap-press rounded-[18px] p-3 text-left bg-gradient-to-br from-violet-600/25 via-indigo-950/35 to-black/40 border border-violet-400/25 cursor-pointer flex items-center gap-2.5"
+                  onClick={() => onPlayShelfTrack(POPULAR_TRACKS[0], POPULAR_TRACKS, 'Lagu Populer')}
+                  className="tap-press text-xs font-bold text-[#1ed760] cursor-pointer"
                 >
-                  <span className="w-9 h-9 rounded-xl bg-violet-500/25 text-violet-300 flex items-center justify-center shrink-0">
-                    <Wand2 className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-extrabold text-[var(--text-primary)] truncate">
-                      Karya Lagu AI
-                    </div>
-                    <div className="text-[10.5px] text-[var(--text-secondary)] tabular-nums truncate">
-                      {aiTrackCount > 0 ? `${aiTrackCount} lagu AI` : 'Buat lagu baru'}
-                    </div>
-                  </div>
+                  Putar Semua
                 </button>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => onOpenPlaylist('smart:likes')}
-                  className="tap-press rounded-[18px] p-3 text-left bg-gradient-to-br from-rose-600/25 via-rose-950/35 to-black/40 border border-rose-400/25 cursor-pointer flex items-center gap-2.5"
-                >
-                  <span className="w-9 h-9 rounded-xl bg-rose-500/25 text-rose-300 flex items-center justify-center shrink-0">
-                    <Heart className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-extrabold text-[var(--text-primary)] truncate">
-                      Favoritku
+              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+                {POPULAR_TRACKS.slice(0, 5).map((track, idx) => (
+                  <div
+                    key={track.id}
+                    onClick={() => onPlayShelfTrack(track, POPULAR_TRACKS, 'Lagu Populer')}
+                    className="tap-press flex items-center justify-between p-3 gap-3 hover:bg-white/[0.03] cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-5 text-center font-extrabold text-sm tabular-nums shrink-0 ${
+                          idx === 0
+                            ? 'text-[#1ed760]'
+                            : idx === 1
+                            ? 'text-amber-400'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </div>
+                      <img
+                        src={track.cover}
+                        alt={track.title}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-xl object-cover shrink-0 shadow-sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-bold text-[var(--text-primary)] truncate">
+                          {track.title}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                          {track.artist} · {formatTime(track.duration)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[10.5px] text-[var(--text-secondary)] tabular-nums truncate">
-                      {favCount} lagu disukai
-                    </div>
-                  </div>
-                </button>
 
-                <button
-                  type="button"
-                  onClick={() => onOpenPlaylist('smart:recent')}
-                  className="tap-press rounded-[18px] p-3 text-left bg-gradient-to-br from-sky-600/25 via-sky-950/35 to-black/40 border border-sky-400/25 cursor-pointer flex items-center gap-2.5"
-                >
-                  <span className="w-9 h-9 rounded-xl bg-sky-500/25 text-sky-300 flex items-center justify-center shrink-0">
-                    <Clock className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-extrabold text-[var(--text-primary)] truncate">
-                      Baru Diputar
-                    </div>
-                    <div className="text-[10.5px] text-[var(--text-secondary)] tabular-nums truncate">
-                      {recentCount} riwayat
-                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlayShelfTrack(track, POPULAR_TRACKS, 'Lagu Populer');
+                      }}
+                      aria-label={`Putar ${track.title}`}
+                      className="tap-press w-8 h-8 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:text-[#1ed760] flex items-center justify-center shrink-0 cursor-pointer border border-[var(--border-subtle)]"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </button>
                   </div>
-                </button>
+                ))}
               </div>
             </div>
           </div>
@@ -635,168 +887,184 @@ export function HomeTab({
         );
       })()}
 
-      {/* All Separated Popular Song Shelves (Default "Semua" View) */}
+      {/* All Separated Popular Song Shelves (Editorial Rhythmic Layout) */}
       {!q && activeCatId === 'all' && (
-        <div className="space-y-5">
-          {HOME_CATEGORIES.map((cat) => {
+        <div className="space-y-8 pt-2">
+          {HOME_CATEGORIES.map((cat, catIdx) => {
             const items = shelfData[cat.id] || [];
             const loading = shelfLoading[cat.id];
             const failed = shelfError[cat.id];
+            const useListLayout = catIdx % 2 === 0;
             return (
-              <section key={cat.id} className="space-y-2.5">
-                {/* Distinct Category Header */}
-                <div className="flex items-center justify-between gap-2">
+              <section key={cat.id} className="border-t border-white/[0.06] pt-6 space-y-3.5">
+                {/* Clean Editorial Header */}
+                <div className="flex items-end justify-between gap-3">
                   <button
                     type="button"
                     onClick={() => setActiveCatId(cat.id)}
-                    className="tap-press flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                    className="tap-press min-w-0 text-left cursor-pointer group"
                   >
-                    <span
-                      className={`w-9 h-9 rounded-[12px] ${cat.badgeBg} text-white flex items-center justify-center shrink-0 shadow-[0_8px_20px_rgba(0,0,0,0.28)] border border-white/20`}
-                    >
-                      <CategoryIcon icon={cat.icon} className="w-[18px] h-[18px]" />
-                    </span>
-                    <div className="min-w-0">
-                      <h2 className="text-[16.5px] font-extrabold tracking-[-0.02em] text-[var(--text-primary)] leading-tight truncate">
+                    <div className="flex items-center gap-1.5">
+                      <CategoryIcon icon={cat.icon} className="w-4 h-4 shrink-0 opacity-90" />
+                      <h2 className="text-[18.5px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)] leading-tight truncate group-hover:text-[#1ed760] transition-colors">
                         {cat.label}
                       </h2>
-                      <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {cat.subtitle}
-                      </p>
                     </div>
+                    <p className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                      {cat.subtitle}
+                    </p>
                   </button>
 
-                  {items.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => onPlayShelfTrack(items[0], items, cat.label)}
-                      className="tap-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full auv-card text-[11px] font-bold text-[var(--text-primary)] shrink-0 cursor-pointer"
-                    >
-                      <Play className="w-3 h-3 fill-current" style={{ color: cat.accent }} />
-                      <span>Putar</span>
-                    </button>
-                  ) : (
+                  <div className="flex items-center gap-3 shrink-0 pb-0.5">
+                    {items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onPlayShelfTrack(items[0], items, cat.label)}
+                        aria-label={`Putar ${cat.label}`}
+                        className="tap-press inline-flex items-center gap-1 text-[11.5px] font-bold text-[#1ed760] hover:opacity-80 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>Putar</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setActiveCatId(cat.id)}
-                      className="text-[11px] font-semibold text-[var(--text-secondary)] shrink-0 cursor-pointer"
+                      className="tap-press inline-flex items-center gap-0.5 text-[11.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      Buka
+                      <span>Semua</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                  </div>
                 </div>
 
-                {/* Horizontal Shelf of Dedicated Real Songs */}
+                {/* Loading / Error States */}
                 {loading && items.length === 0 ? (
-                  <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
-                    {[0, 1, 2, 3].map((i) => (
-                      <div key={i} className="w-[132px] shrink-0 space-y-2 animate-pulse">
-                        <div className="w-[132px] h-[132px] rounded-[18px] bg-white/10" />
-                        <div className="h-3 w-4/5 rounded-full bg-white/10" />
-                        <div className="h-2.5 w-3/5 rounded-full bg-white/10" />
-                      </div>
-                    ))}
-                  </div>
+                  useListLayout ? (
+                    <div className="space-y-2.5">
+                      {[0, 1, 2, 3].map((i) => (
+                        <div key={i} className="flex items-center gap-3 animate-pulse">
+                          <div className="w-12 h-12 rounded-[10px] bg-white/10 shrink-0" />
+                          <div className="flex-1 space-y-1.5">
+                            <div className="h-3.5 w-3/5 rounded-full bg-white/10" />
+                            <div className="h-2.5 w-2/5 rounded-full bg-white/10" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
+                      {[0, 1, 2].map((i) => (
+                        <div key={i} className="w-[148px] shrink-0 space-y-2 animate-pulse">
+                          <div className="w-[148px] h-[148px] rounded-[16px] bg-white/10" />
+                          <div className="h-3 w-4/5 rounded-full bg-white/10" />
+                          <div className="h-2.5 w-3/5 rounded-full bg-white/10" />
+                        </div>
+                      ))}
+                    </div>
+                  )
                 ) : failed && items.length === 0 ? (
-                  <div className="auv-card rounded-[18px] p-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-3 py-3 border-b border-white/[0.06]">
                     <span className="text-xs text-[var(--text-secondary)]">
                       Gagal memuat lagu {cat.label}.
                     </span>
                     <button
                       type="button"
                       onClick={() => loadCategory(cat)}
-                      className="tap-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-bold cursor-pointer shrink-0"
+                      className="tap-press inline-flex items-center gap-1 text-[11.5px] font-bold text-[#1ed760] cursor-pointer shrink-0"
                     >
                       <RotateCw className="w-3 h-3" />
                       <span>Ulang</span>
                     </button>
                   </div>
+                ) : useListLayout ? (
+                  /* Alternating Editorial List Layout */
+                  <div className="divide-y divide-white/[0.05]">
+                    {items.slice(0, 5).map((tr) => {
+                      const active = state.currentTrackId === tr.id;
+                      return (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() => onPlayShelfTrack(tr, items, cat.label)}
+                          className={`tap-press w-full flex items-center gap-3 py-2.5 px-1 text-left cursor-pointer transition-colors rounded-[12px] ${
+                            active ? 'bg-white/[0.05]' : 'hover:bg-white/[0.025]'
+                          }`}
+                        >
+                          <div className="relative w-12 h-12 rounded-[10px] overflow-hidden shrink-0 bg-[var(--bg-elevated)] shadow-sm">
+                            <img
+                              src={tr.cover}
+                              alt={tr.title}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                            {active && (
+                              <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+                                {isPlaying ? (
+                                  <WaveformDots active={true} color="#1ed760" />
+                                ) : (
+                                  <Play className="w-4 h-4 text-[#1ed760] fill-current ml-0.5" />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div
+                              className={`text-[13.5px] font-bold truncate leading-snug ${
+                                active ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {tr.title}
+                            </div>
+                            <div className="text-[11.5px] text-[var(--text-secondary)] truncate mt-0.5">
+                              {tr.artist}
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0 pr-1">
+                            {formatTime(tr.duration)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 ) : (
-                  <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
+                  /* Alternating Airy Frameless Carousel */
+                  <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
                     {items.map((tr) => {
                       const active = state.currentTrackId === tr.id;
-                      const saved = savedIds.has(tr.id);
                       return (
-                        <div key={tr.id} className="w-[132px] shrink-0 space-y-1.5">
-                          <div className="relative w-[132px] h-[132px] rounded-[18px] overflow-hidden bg-[var(--bg-elevated)] border border-white/12 shadow-[0_10px_24px_rgba(0,0,0,0.35)]">
-                            <button
-                              type="button"
-                              onClick={() => onPlayShelfTrack(tr, items, cat.label)}
-                              className="tap-press w-full h-full block cursor-pointer"
-                              aria-label={`Putar ${tr.title}`}
-                            >
-                              <img
-                                src={tr.cover}
-                                alt={tr.title}
-                                referrerPolicy="no-referrer"
-                                loading="lazy"
-                                className="w-full h-full object-cover"
-                              />
-                              <div
-                                className={`absolute inset-0 transition-opacity ${
-                                  active
-                                    ? 'bg-black/40 opacity-100'
-                                    : 'bg-gradient-to-t from-black/55 via-transparent to-transparent opacity-100'
-                                }`}
-                              />
-                              <span
-                                className={`absolute bottom-2 right-2 w-8 h-8 rounded-full flex items-center justify-center shadow-lg border border-white/25 backdrop-blur-md ${
-                                  active
-                                    ? 'bg-[#1ed760] text-[#051b0c]'
-                                    : 'bg-black/60 text-white'
-                                }`}
-                              >
-                                {active && isPlaying ? (
-                                  <Pause className="w-3.5 h-3.5 fill-current" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                                )}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={downloadingSet.has(tr.id)}
-                              onClick={() => onDownloadOffline(tr)}
-                              aria-label={offlineSet.has(tr.id) ? 'Tersimpan offline' : `Unduh offline ${tr.title}`}
-                              className={`tap-press absolute top-2 left-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-md border cursor-pointer disabled:opacity-60 ${
-                                offlineSet.has(tr.id)
-                                  ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
-                                  : 'bg-black/55 text-white border-white/25'
-                              }`}
-                            >
-                              {downloadingSet.has(tr.id) ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : offlineSet.has(tr.id) ? (
-                                <Check className="w-3 h-3" />
-                              ) : (
-                                <Download className="w-3 h-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={saved}
-                              onClick={() => onSaveOnlineTrack(tr)}
-                              aria-label={saved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
-                              className={`tap-press absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-md border cursor-pointer ${
-                                saved
-                                  ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
-                                  : 'bg-black/55 text-white border-white/25'
-                              }`}
-                            >
-                              {saved ? (
-                                <Check className="w-3 h-3" />
-                              ) : (
-                                <Plus className="w-3 h-3" />
-                              )}
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onPlayShelfTrack(tr, items, cat.label)}
-                            className="w-full text-left cursor-pointer px-0.5"
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() => onPlayShelfTrack(tr, items, cat.label)}
+                          className="tap-press w-[148px] shrink-0 text-left cursor-pointer group space-y-2"
+                        >
+                          <div
+                            className={`relative w-[148px] h-[148px] rounded-[16px] overflow-hidden bg-[var(--bg-elevated)] shadow-[0_12px_28px_rgba(0,0,0,0.34)] transition-all ${
+                              active ? 'ring-2 ring-[#1ed760]' : ''
+                            }`}
                           >
+                            <img
+                              src={tr.cover}
+                              alt={tr.title}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            />
+                            {active && (
+                              <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+                                {isPlaying ? (
+                                  <WaveformDots active={true} color="#1ed760" />
+                                ) : (
+                                  <Play className="w-6 h-6 text-[#1ed760] fill-current ml-0.5" />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="px-0.5">
                             <div
-                              className={`text-[12.5px] font-bold truncate leading-tight ${
+                              className={`text-[13px] font-bold truncate leading-snug ${
                                 active ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
                               }`}
                             >
@@ -805,8 +1073,8 @@ export function HomeTab({
                             <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
                               {tr.artist}
                             </div>
-                          </button>
-                        </div>
+                          </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -817,11 +1085,11 @@ export function HomeTab({
         </div>
       )}
 
-      {/* Quick Action Buttons: Spotify Import & Local MP3 */}
+      {/* Quick Action Buttons: Unified Link Import vs Separate File Import */}
       {!q && (
         <div className="space-y-2 pt-1">
           <h2 className="text-[15.5px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            Tambah Musik Sendiri
+            Impor Musik &amp; Playlist
           </h2>
           <div className="grid grid-cols-2 gap-2.5">
             <button
@@ -834,10 +1102,10 @@ export function HomeTab({
               </span>
               <div>
                 <div className="text-[13.5px] font-bold text-[var(--text-primary)] leading-tight">
-                  Impor Spotify
+                  Impor dari Link
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                  Tempel link playlist / lagu
+                  YouTube Music, Spotify, atau link musik manapun
                 </div>
               </div>
             </button>
@@ -845,20 +1113,140 @@ export function HomeTab({
             <button
               type="button"
               onClick={onOpenAudioFileImport}
-              className="tap-press auv-card rounded-[20px] p-3.5 text-left flex flex-col gap-2 cursor-pointer"
+              className="tap-press auv-card rounded-[20px] p-3.5 text-left flex flex-col gap-2 cursor-pointer border-[#3b82f6]/25"
             >
               <span className="w-9 h-9 rounded-full bg-[#3b82f6]/20 text-[#60a5fa] flex items-center justify-center border border-[#3b82f6]/30">
                 <Upload className="w-4 h-4" />
               </span>
               <div>
                 <div className="text-[13.5px] font-bold text-[var(--text-primary)] leading-tight">
-                  Audio dari HP
+                  Impor dari File
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                  Putar file MP3 / WAV / M4A
+                  File MP3 / WAV / M4A / CSV dari HP
                 </div>
               </div>
             </button>
+          </div>
+
+          {/* Opsi Sumber Audio Uji Coba (SoundFreely Full MP3 version=full) */}
+          <div className="auv-card rounded-[20px] p-3.5 border-[#1ed760]/25 space-y-3">
+            <button
+              type="button"
+              onClick={() => void handleToggleSoundFreely()}
+              className="tap-press w-full flex items-center gap-3 text-left cursor-pointer"
+            >
+              <span className="w-9 h-9 rounded-full bg-[#1ed760]/18 text-[#1ed760] flex items-center justify-center border border-[#1ed760]/30 shrink-0">
+                <Radio className="w-4 h-4" />
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[13.5px] font-bold text-[var(--text-primary)] leading-tight truncate">
+                  Sumber Uji Coba · SoundFreely (MP3 Penuh)
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                  5 lagu Lo-fi (version=full) untuk uji player &gt;30 detik
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-[#1ed760]/15 text-[#1ed760] text-[10.5px] font-bold shrink-0">
+                {sfOpen ? 'Tutup' : 'Uji MP3'}
+              </span>
+            </button>
+
+            {sfOpen && (
+              <div className="space-y-1.5 pt-2 border-t border-white/[0.08]">
+                {sfLoading && sfTracks.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-3 text-xs text-[var(--text-secondary)]">
+                    <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin" />
+                    <span>Memuat track Lo-fi MP3 penuh...</span>
+                  </div>
+                ) : sfError && sfTracks.length === 0 ? (
+                  <div className="text-center py-2 space-y-2">
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Gagal memuat katalog SoundFreely.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSfTracks([]);
+                        void handleToggleSoundFreely();
+                      }}
+                      className="tap-press px-3.5 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-bold cursor-pointer"
+                    >
+                      Coba Lagi
+                    </button>
+                  </div>
+                ) : (
+                  sfTracks.map((tr) => {
+                    const active = state.currentTrackId === tr.id;
+                    const saved = savedIds.has(tr.id);
+                    return (
+                      <div
+                        key={tr.id}
+                        className={`flex items-center gap-2.5 p-2 rounded-[14px] transition-colors ${
+                          active ? 'bg-[#1ed760]/12' : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack(tr, sfTracks, 'SoundFreely Uji (MP3 Penuh)')
+                          }
+                          className="tap-press relative w-11 h-11 rounded-[10px] overflow-hidden shrink-0 bg-[var(--bg-elevated)] border border-white/10 cursor-pointer"
+                        >
+                          <img
+                            src={tr.cover}
+                            alt={tr.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <div
+                            className={`absolute inset-0 flex items-center justify-center ${
+                              active ? 'bg-black/45' : 'bg-black/20'
+                            }`}
+                          >
+                            {active && isPlaying ? (
+                              <WaveformDots active={true} color="#1ed760" />
+                            ) : (
+                              <Play className="w-4 h-4 text-white fill-current ml-0.5" />
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack(tr, sfTracks, 'SoundFreely Uji (MP3 Penuh)')
+                          }
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div
+                            className={`text-[13px] font-bold truncate ${
+                              active ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {tr.title}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
+                            {tr.artist} · {formatTime(tr.duration)} · MP3 Penuh
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saved}
+                          onClick={() => onSaveOnlineTrack(tr)}
+                          aria-label={saved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
+                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border ${
+                            saved
+                              ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          {saved ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -912,7 +1300,7 @@ export function HomeTab({
                       </div>
                       <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
                         {isSpotifyActive
-                          ? 'Spotify aktif · Audio Auvalys otomatis dijeda'
+                          ? 'Spotify aktif · Audio Zynova otomatis dijeda'
                           : pl.trackIds.length > 0
                           ? `Spotify · ${pl.trackIds.length} lagu · Equalizer & FX siap`
                           : `Spotify ${pl.spotifyType || 'playlist'} · Ketuk untuk muat & atur suara`}
@@ -929,7 +1317,7 @@ export function HomeTab({
                         className="tap-press w-full py-2.5 px-4 rounded-[14px] bg-[#1ed760]/15 hover:bg-[#1ed760]/22 border border-[#1ed760]/30 text-[#1ed760] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Buka &amp; Putar di Auvalys ({pl.trackIds.length} lagu · EQ/FX)</span>
+                        <span>Buka &amp; Putar di Zynova ({pl.trackIds.length} lagu · EQ/FX)</span>
                       </button>
                     </div>
                   ) : (
@@ -969,7 +1357,7 @@ export function HomeTab({
                             className="tap-press w-full py-2.5 px-4 rounded-[14px] bg-[#1ed760]/15 hover:bg-[#1ed760]/22 border border-[#1ed760]/30 text-[#1ed760] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />
-                            <span>Putar di Spotify (jeda lagu Auvalys)</span>
+                            <span>Putar di Spotify (jeda lagu Zynova)</span>
                           </button>
                         )}
                       </div>

@@ -52,7 +52,7 @@ export function LockScreen({ profileName, pinHash, onUnlock, onResetPin }: LockS
           <div className="w-14 h-14 rounded-2xl bg-[#1ed760]/18 border border-[#1ed760]/35 text-[#1ed760] flex items-center justify-center mx-auto shadow-[0_10px_28px_rgba(30,215,96,0.2)]">
             {error ? <Lock className="w-6 h-6 text-red-400" /> : <ShieldCheck className="w-7 h-7" />}
           </div>
-          <h1 className="text-[20px] font-extrabold tracking-tight pt-1">Auvalys Terkunci</h1>
+          <h1 className="text-[20px] font-extrabold tracking-tight pt-1">Zynova Terkunci</h1>
           <p className="text-xs text-white/60">
             Masukkan PIN 4 digit untuk membuka {profileName}
           </p>

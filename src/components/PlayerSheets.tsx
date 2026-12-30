@@ -377,7 +377,7 @@ export function SuaraSheet({
               </div>
             </div>
 
-            {/* Power Amp Volume Booster (Suara Besar Auvalys) */}
+            {/* Power Amp Volume Booster (Suara Besar Zynova) */}
             <div className="p-3.5 rounded-[20px] bg-white/[0.06] border border-white/10 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -387,7 +387,7 @@ export function SuaraSheet({
                       Power Amp Booster
                     </span>
                     <span className="text-[10.5px] text-white/50 block">
-                      Penguat suara lantang bebas pecah · {settings.volumeBoost ?? 145}%
+                      Penguat suara lantang bebas pecah · {settings.volumeBoost ?? 100}%
                     </span>
                   </div>
                 </div>
@@ -395,17 +395,17 @@ export function SuaraSheet({
                   type="button"
                   onClick={() =>
                     onUpdateSettings({
-                      volumeBoost: (settings.volumeBoost ?? 145) >= 175 ? 120 : 185,
+                      volumeBoost: (settings.volumeBoost ?? 100) >= 175 ? 100 : 180,
                       volume: Math.max(settings.volume, 92),
                     })
                   }
                   className={`tap-press px-3 py-1.5 rounded-full text-[11px] font-extrabold cursor-pointer shrink-0 border ${
-                    (settings.volumeBoost ?? 145) >= 175
+                    (settings.volumeBoost ?? 100) >= 175
                       ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
                       : 'bg-white/12 text-white border-white/15'
                   }`}
                 >
-                  {(settings.volumeBoost ?? 145) >= 175 ? 'Maks Aktif' : 'Suara Besar +'}
+                  {(settings.volumeBoost ?? 100) >= 175 ? 'Maks Aktif' : 'Suara Besar +'}
                 </button>
               </div>
               <input
@@ -413,7 +413,7 @@ export function SuaraSheet({
                 min={100}
                 max={200}
                 step={5}
-                value={settings.volumeBoost ?? 145}
+                value={settings.volumeBoost ?? 100}
                 aria-label="Power Amp Volume Booster"
                 onChange={(e) => onUpdateSettings({ volumeBoost: Number(e.target.value) })}
                 className="auv-range"
@@ -447,6 +447,21 @@ export function SuaraSheet({
                 <span className="truncate">Fade {settings.smoothPauseFade ?? true ? 'Halus' : 'Cepat'}</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ fxBypass: !settings.fxBypass })}
+              className={`tap-press w-full flex items-center justify-center gap-2 py-2 px-3 rounded-[14px] border text-[12px] font-bold cursor-pointer ${
+                settings.fxBypass
+                  ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                  : 'bg-white/[0.05] border-white/10 text-white/75'
+              }`}
+            >
+              <span>
+                {settings.fxBypass
+                  ? 'Bypass Efek ON — Jalur Bersih (Hemat CPU)'
+                  : 'Bypass Efek OFF — Putus DSP jika patah-patah'}
+              </span>
+            </button>
 
             {/* Stereo Balance Kiri - Kanan */}
             <div className="space-y-1.5">
@@ -608,7 +623,7 @@ export function SuaraSheet({
               </span>
             </button>
 
-            {/* Custom Audio Presets & Auralieys AI Advice */}
+            {/* Custom Audio Presets & Zynova AI Advice */}
             {onSavePreset && (
               <div className="p-3.5 rounded-[20px] bg-white/[0.05] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between">

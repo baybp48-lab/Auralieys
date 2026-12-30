@@ -1,6 +1,7 @@
 import { Track } from '../types';
+import { apiUrl, resolveStreamUrl } from './apiConfig';
 
-const DB_NAME = 'auvalys_offline_audio_v1';
+const DB_NAME = 'zynova_offline_audio_v1';
 const STORE_NAME = 'tracks';
 const DB_VERSION = 1;
 
@@ -99,14 +100,15 @@ export async function downloadTrackOffline(
   const qs = new URLSearchParams({
     title: track.title,
     artist: track.artist,
-    duration: String(Math.round(track.duration || 0)),
+    duration: String(Math.round(track.duration > 40 ? track.duration : 0)),
   });
   if (track.audioUrl && !track.audioUrl.startsWith('blob:')) {
-    qs.set('audioUrl', track.audioUrl);
+    qs.set('audioUrl', resolveStreamUrl(track.audioUrl));
   }
 
-  let blob: Blob;
+  let blob: Blob | null = null;
   let mimeType = 'audio/mp4';
+  let serverDurHint = 0;
 
   if (track.audioUrl && track.audioUrl.startsWith('blob:')) {
     const res = await fetch(track.audioUrl);
@@ -114,34 +116,76 @@ export async function downloadTrackOffline(
     blob = await res.blob();
     mimeType = blob.type || 'audio/mpeg';
   } else {
-    const res = await fetch(`/api/offline/download?${qs.toString()}`);
-    if (!res.ok) {
-      let errMsg = 'Gagal mengunduh lagu offline';
+    let lastError = 'Gagal mengunduh lagu offline';
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const j = (await res.json()) as { error?: string };
-        if (j.error) errMsg = j.error;
-      } catch {
-        // ignore
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? window.setTimeout(() => controller.abort(), 45000) : null;
+        let res: Response;
+        try {
+          res = await fetch(
+            apiUrl(`/api/offline/download?${qs.toString()}`),
+            controller ? { signal: controller.signal } : undefined
+          );
+        } finally {
+          if (timer !== null) window.clearTimeout(timer);
+        }
+        if (!res.ok) {
+          try {
+            const j = (await res.json()) as { error?: string };
+            if (j.error) lastError = j.error;
+          } catch {
+            // ignore
+          }
+          if (attempt < 2) {
+            await new Promise((r) => window.setTimeout(r, 450 * (attempt + 1)));
+            continue;
+          }
+          throw new Error(lastError);
+        }
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        const candidateBlob = await res.blob();
+        if (ct.includes('text/html') || candidateBlob.size < 4096) {
+          lastError = ct.includes('text/html')
+            ? 'Sesi server belum aktif, silakan muat ulang aplikasi'
+            : 'File audio hasil unduhan terlalu kecil / rusak';
+          if (attempt < 2) {
+            await new Promise((r) => window.setTimeout(r, 450 * (attempt + 1)));
+            continue;
+          }
+          throw new Error(lastError);
+        }
+        blob = candidateBlob;
+        mimeType = res.headers.get('content-type') || candidateBlob.type || 'audio/mp4';
+        const dHdr = Number(res.headers.get('x-zynova-duration') || 0);
+        if (dHdr > 40) serverDurHint = dHdr;
+        break;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : lastError;
+        if (attempt < 2) {
+          await new Promise((r) => window.setTimeout(r, 450 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(lastError);
       }
-      throw new Error(errMsg);
     }
-    blob = await res.blob();
-    mimeType = res.headers.get('content-type') || blob.type || 'audio/mp4';
   }
 
-  if (blob.size < 4096) {
+  if (!blob || blob.size < 4096) {
     throw new Error('File audio hasil unduhan terlalu kecil / rusak');
   }
 
   // Probe true duration from decoded Blob
   const blobUrl = URL.createObjectURL(blob);
+  const oldUrl = objectUrlCache.get(track.id);
+  if (oldUrl) URL.revokeObjectURL(oldUrl);
   objectUrlCache.set(track.id, blobUrl);
 
-  let measuredDur = track.duration || 180;
+  let measuredDur = serverDurHint || track.duration || 180;
   try {
     measuredDur = await new Promise<number>((resolve) => {
       const probe = new Audio(blobUrl);
-      const timer = window.setTimeout(() => resolve(track.duration || 180), 2500);
+      const timer = window.setTimeout(() => resolve(measuredDur), 2800);
       probe.onloadedmetadata = () => {
         window.clearTimeout(timer);
         resolve(isFinite(probe.duration) && probe.duration > 5 ? Math.round(probe.duration) : measuredDur);
@@ -206,7 +250,7 @@ export async function exportOfflineTrackToDevice(trackId: string): Promise<boole
     : rec.mimeType.includes('mpeg')
     ? 'mp3'
     : 'm4a';
-  const safeName = `${rec.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'auvalys-track'}.${ext}`;
+  const safeName = `${rec.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'zynova-track'}.${ext}`;
   const url = URL.createObjectURL(rec.blob);
   const a = document.createElement('a');
   a.href = url;

@@ -1,10 +1,10 @@
 import { Playlist, PlayerState, SoundStyleId, StudioSettings, Track } from './types';
 
 export const STORAGE_KEYS = {
-  TRACKS: 'auvalys_studio_tracks_v6',
-  PLAYLISTS: 'auvalys_studio_playlists_v6',
-  SETTINGS: 'auvalys_studio_settings_v6',
-  STATE: 'auvalys_studio_state_v6',
+  TRACKS: 'zynova_studio_tracks_v6',
+  PLAYLISTS: 'zynova_studio_playlists_v6',
+  SETTINGS: 'zynova_studio_settings_v6',
+  STATE: 'zynova_studio_state_v6',
 };
 
 export const PRESET_COVER_MAP: Record<string, string> = {
@@ -140,19 +140,19 @@ export const SOUND_STYLES: SoundStylePreset[] = [
     speed: 1,
     pitch: 0,
     octave: 0,
-    spacePct: 8,
+    spacePct: 0,
   },
   {
     id: 'bening_hd',
     label: 'Bening HD',
     desc: 'Vokal kristal, bass rapi & anti mendem',
-    bass: 2,
-    treble: 5,
-    eqBands: [2, -1, 2, 5, 6],
+    bass: 1,
+    treble: 3,
+    eqBands: [1, -2, 2, 3, 4],
     speed: 1,
     pitch: 0,
     octave: 0,
-    spacePct: 10,
+    spacePct: 0,
   },
   {
     id: 'bass_tebal',
@@ -315,11 +315,12 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   soundStyle: 'asli',
   pbPitch: 0,
   pbOctave: 0,
-  pbSpacePct: 18,
-  volumeBoost: 145,
+  pbSpacePct: 0,
+  volumeBoost: 100,
   karaokeMode: false,
   panBalance: 0,
   smoothPauseFade: true,
+  fxBypass: false,
   ambientRain: 0,
   ambientVinyl: 0,
   ambientCafe: 0,
@@ -369,8 +370,9 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   pPreload: true,
   pVideoRes: '1080p',
 
-  profileName: 'Auvalys User',
-  profileHandle: '@auvalys',
+  autoCacheOffline: true,
+  profileName: 'Zynova User',
+  profileHandle: '@zynova',
   pinHash: '',
 };
 
@@ -410,7 +412,7 @@ export function formatIndonesianDate(): string {
 }
 
 export async function hashPin(pin: string): Promise<string> {
-  const clean = `auvalys-salt-v1:${pin.trim()}`;
+  const clean = `zynova-salt-v1:${pin.trim()}`;
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const buf = new TextEncoder().encode(clean);
     const digest = await crypto.subtle.digest('SHA-256', buf);

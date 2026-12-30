@@ -15,6 +15,7 @@ import {
   Trash2,
   Volume2,
   Waves,
+  ZapOff,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
 import { EQ_LABELS, EQ_PRESETS } from '../data';
@@ -65,13 +66,14 @@ export function AudioFxTab({
     onUpdateSettings({
       bass: 0,
       treble: 0,
-      reverb: 24,
-      pbSpacePct: 24,
+      reverb: 0,
+      pbSpacePct: 0,
       volume: 92,
-      volumeBoost: 145,
+      volumeBoost: 100,
       karaokeMode: false,
       panBalance: 0,
       smoothPauseFade: true,
+      fxBypass: false,
       eqPreset: 'Mati',
       eqBands: [0, 0, 0, 0, 0],
     });
@@ -106,7 +108,7 @@ export function AudioFxTab({
             <button
               type="button"
               onClick={onOpenAi}
-              aria-label="Tanya Auralieys AI"
+              aria-label="Tanya Zynova AI"
               className="tap-press auv-card inline-flex items-center gap-1 px-2.5 py-2 rounded-full text-sky-400 text-xs font-bold whitespace-nowrap cursor-pointer"
             >
               <Bot className="w-3.5 h-3.5" />
@@ -211,9 +213,36 @@ export function AudioFxTab({
 
       {/* Main Web Audio Node Sliders */}
       <div className="auv-card rounded-[22px] p-4 space-y-4">
-        <h2 className="text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
-          Filter &amp; Ruang Gema
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
+            Filter &amp; Ruang Gema
+          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !settings.fxBypass;
+              onUpdateSettings({ fxBypass: next });
+              onToast(
+                next
+                  ? 'Bypass Efek aktif — audio langsung tanpa DSP (hemat CPU)'
+                  : 'Efek Web Audio diaktifkan kembali'
+              );
+            }}
+            className={`tap-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold border cursor-pointer transition-colors ${
+              settings.fxBypass
+                ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <ZapOff className="w-3 h-3 shrink-0" />
+            <span>{settings.fxBypass ? 'Bypass ON' : 'Bypass Efek'}</span>
+          </button>
+        </div>
+        {settings.fxBypass && (
+          <p className="text-[11.5px] leading-snug rounded-xl px-3 py-2 bg-amber-400/10 border border-amber-400/25 text-amber-200/90">
+            Mode bersih aktif: semua node EQ, bass, treble, reverb, compressor &amp; karaoke diputus dari jalur audio agar suara jernih tanpa patah-patah.
+          </p>
+        )}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-[13px]">
@@ -312,17 +341,17 @@ export function AudioFxTab({
               type="button"
               onClick={() =>
                 onUpdateSettings({
-                  volumeBoost: (settings.volumeBoost ?? 145) >= 175 ? 120 : 185,
+                  volumeBoost: (settings.volumeBoost ?? 100) >= 175 ? 100 : 180,
                   volume: Math.max(settings.volume, 92),
                 })
               }
               className={`tap-press px-2.5 py-1 rounded-full text-[11px] font-extrabold cursor-pointer ${
-                (settings.volumeBoost ?? 145) >= 175
+                (settings.volumeBoost ?? 100) >= 175
                   ? 'bg-[#1ed760] text-[#051b0c]'
                   : 'bg-[var(--bg-elevated)] text-[#1ed760]'
               }`}
             >
-              {settings.volumeBoost ?? 145}%
+              {settings.volumeBoost ?? 100}%
             </button>
           </div>
           <input
@@ -331,7 +360,7 @@ export function AudioFxTab({
             min={100}
             max={200}
             step={5}
-            value={settings.volumeBoost ?? 145}
+            value={settings.volumeBoost ?? 100}
             onChange={(e) => onUpdateSettings({ volumeBoost: Number(e.target.value) })}
             className="auv-range"
           />

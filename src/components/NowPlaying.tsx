@@ -5,6 +5,7 @@ import {
   AudioLines,
   Bookmark,
   Bot,
+  CarFront,
   Check,
   ChevronDown,
   Clock,
@@ -16,6 +17,7 @@ import {
   Guitar,
   Headphones,
   Heart,
+  Image as ImageIcon,
   ImageDown,
   LayoutGrid,
   ListMusic,
@@ -42,15 +44,19 @@ import {
   Sparkles,
   Speaker,
   Trash2,
+  Video,
   Volume1,
   Volume2,
+  VolumeX,
   X,
   Zap,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
 import { formatTime, SOUND_STYLES } from '../data';
+import { useDominantCoverColor } from '../services/coverColor';
 import { downloadLyricCardPng } from '../services/lyricCard';
 import { CustomAudioPreset, RepeatMode, SavedMoment, SoundStyleId, StudioSettings, Track } from '../types';
+import { CarModeOverlay } from './CarModeOverlay';
 import { getTrackChordProgression, GuitarChordView } from './GuitarChordView';
 import { DisplaySheet, SuaraSheet } from './PlayerSheets';
 import { WaveformDots } from './SharedUI';
@@ -177,6 +183,10 @@ export function NowPlaying({
   const [spectrumBars, setSpectrumBars] = useState<number[]>(() => Array(20).fill(0.1));
   const [beatBass, setBeatBass] = useState(0);
   const [floatingVibes, setFloatingVibes] = useState<{ id: number; emoji: string; x: number }[]>([]);
+  const [mediaMode, setMediaMode] = useState<'video' | 'image'>('video');
+  const [ytMuted, setYtMuted] = useState<boolean>(true);
+  const [carModeOpen, setCarModeOpen] = useState(false);
+  const rimGlowColor = useDominantCoverColor(track?.cover, track?.c1 || '#1ed760');
 
   const lyricScrollRef = useRef<HTMLDivElement | null>(null);
   const kacaLyricScrollRef = useRef<HTMLDivElement | null>(null);
@@ -247,7 +257,9 @@ export function NowPlaying({
 
   useEffect(() => {
     setLyricOffsetSec(0);
-  }, [track?.id]);
+    setMediaMode(track?.mediaViewMode === 'image' ? 'image' : 'video');
+    setYtMuted(true);
+  }, [track?.id, track?.mediaViewMode]);
 
   // Track real browser/phone viewport & container dimensions for Landscape rotation / wide expansion
   useEffect(() => {
@@ -424,8 +436,135 @@ export function NowPlaying({
   const lightKacaUi = isLandscape && isKaca && useBlurBg && glassTint === 'crystal';
   const vizMode = settings.coverVisualizer || 'bar';
   const beatGlow = settings.partyBeatGlow ?? true;
-  const rimGlowColor = track.c1 || '#1ed760';
   const showInlineChords = settings.showInlineChords ?? true;
+
+  // Video klip hanya aktif untuk lagu yang berasal dari YouTube Music
+  const ytVideoId = (() => {
+    const candidates = [track.videoUrl || '', track.embedUrl || ''];
+    for (const url of candidates) {
+      const m = url.match(/(?:embed\/|watch\?(?:.*&)?v=|youtu\.be\/|shorts\/)([a-zA-Z0-9_-]{10,14})/i);
+      if (m?.[1]) return m[1];
+    }
+    return null;
+  })();
+  const isYtTrack = Boolean(
+    (track.isYouTubeMusic || track.id.startsWith('yt-') || track.id.startsWith('ytm-')) &&
+      (ytVideoId || track.embedUrl)
+  );
+  const showYtVideo = isYtTrack && mediaMode === 'video';
+  const ytEmbedSrc = ytVideoId
+    ? `https://www.youtube.com/embed/${ytVideoId}?autoplay=1&mute=${ytMuted ? 1 : 0}&playsinline=1&rel=0&modestbranding=1&enablejsapi=1`
+    : track.embedUrl || '';
+
+  const renderYtControls = (extraCls = '') => {
+    if (!isYtTrack) return null;
+    return (
+      <div
+        className={`z-30 flex items-center justify-center gap-2 ${extraCls}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="inline-flex items-center p-0.5 rounded-full bg-white/[0.08] backdrop-blur-xl border border-white/[0.12]">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (mediaMode !== 'image') {
+                setMediaMode('image');
+                onToast('Mode Gambar Sampul Aktif');
+              }
+            }}
+            className={`tap-press px-2.5 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer ${
+              mediaMode === 'image'
+                ? 'bg-white/90 text-[#0c0e12] shadow-sm'
+                : 'text-white/70 hover:text-white'
+            }`}
+          >
+            <ImageIcon className="w-3 h-3" />
+            <span>Gambar</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (mediaMode !== 'video') {
+                setMediaMode('video');
+                onToast('Mode Video Klip YouTube Aktif');
+              }
+            }}
+            className={`tap-press px-2.5 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer ${
+              mediaMode === 'video'
+                ? 'bg-white/90 text-[#0c0e12] shadow-sm'
+                : 'text-white/70 hover:text-white'
+            }`}
+          >
+            <Video className={`w-3 h-3 ${mediaMode === 'video' ? 'text-red-600' : ''}`} />
+            <span>Video</span>
+          </button>
+        </div>
+        {showYtVideo && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setYtMuted((m) => !m);
+              onToast(ytMuted ? 'Suara video YouTube aktif' : 'Audio EQ Zynova aktif (video hening)');
+            }}
+            title={ytMuted ? 'Aktifkan suara asli video' : 'Bisukan suara video'}
+            className="tap-press px-2.5 py-1 rounded-full bg-white/[0.08] backdrop-blur-xl border border-white/[0.12] text-[10.5px] font-semibold text-white/85 hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            {ytMuted ? (
+              <>
+                <VolumeX className="w-3 h-3 text-white/70" />
+                <span>Audio EQ</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="w-3 h-3 text-[#1ed760]" />
+                <span>Suara Video</span>
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderYtVideoIframe = () => (
+    <div
+      className="w-full h-full relative flex items-center justify-center overflow-hidden"
+      style={{
+        background: `linear-gradient(135deg, ${track.c2 || '#101319'} 0%, #090b10 100%)`,
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <iframe
+        key={`${track.id}-${ytMuted ? 'muted' : 'sound'}`}
+        src={ytEmbedSrc}
+        title={track.title}
+        className="w-full h-full border-none pointer-events-auto relative z-[1]"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        allowFullScreen
+      />
+      {/* Subtle edge vignette so video blends smoothly into the ambient player canvas */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[2]"
+        style={{
+          boxShadow: 'inset 0 0 28px 6px rgba(8, 10, 14, 0.52)',
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-6 z-[2] bg-gradient-to-b from-black/35 to-transparent"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-6 z-[2] bg-gradient-to-t from-black/35 to-transparent"
+      />
+    </div>
+  );
 
   const currentLyric = track.lyrics[activeLyricIdx]?.text || '';
   const nextLyric = track.lyrics[activeLyricIdx + 1]?.text || '';
@@ -573,12 +712,24 @@ export function NowPlaying({
           type="button"
           onClick={() => {
             setMoreOpen(false);
+            setCarModeOpen(true);
+            onToast('Mode Berkendara aktif — tombol ekstra besar');
+          }}
+          className="tap-press w-full flex items-center gap-2.5 px-4 py-2.5 text-left text-[13px] font-semibold text-white hover:bg-white/10 cursor-pointer"
+        >
+          <CarFront className="w-4 h-4 text-[#1ed760]" />
+          <span>Mode Berkendara</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMoreOpen(false);
             onOpenAi();
           }}
           className="tap-press w-full flex items-center gap-2.5 px-4 py-2.5 text-left text-[13px] font-semibold text-white hover:bg-white/10 cursor-pointer"
         >
           <Bot className="w-4 h-4 text-sky-400" />
-          <span>Tanya Auralieys AI</span>
+          <span>Tanya Zynova AI</span>
         </button>
         <button
           type="button"
@@ -619,7 +770,7 @@ export function NowPlaying({
           : 'absolute inset-0'
       } z-50 flex flex-col overflow-hidden bg-[#06090b] text-white`}
     >
-      {/* Background Atmosphere (Kabut sampul + GlassTint + Beat Glow Reactive Pulse) */}
+      {/* Background Atmosphere (Kabut sampul + GlassTint + Song-Matched Dual Spotlight + Beat Glow) */}
       {useBlurBg ? (
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
           <img
@@ -629,9 +780,9 @@ export function NowPlaying({
             className={`w-full h-full object-cover scale-125 transition-all duration-700 ${
               isLandscape && isKaca
                 ? glassTint === 'crystal'
-                  ? 'blur-[68px] opacity-85 brightness-110'
-                  : 'blur-[70px] opacity-65'
-                : 'blur-[72px] opacity-55 ambient-drift'
+                  ? 'blur-[62px] opacity-90 saturate-125 brightness-105'
+                  : 'blur-[68px] opacity-70 saturate-125'
+                : 'blur-[72px] opacity-60 saturate-125 ambient-drift'
             }`}
           />
           {isLandscape && isKaca ? (
@@ -639,15 +790,31 @@ export function NowPlaying({
               <div
                 className="absolute inset-0 backdrop-blur-[12px]"
                 style={{
-                  background:
-                    'linear-gradient(135deg, rgba(20,16,46,0.72), rgba(14,42,60,0.62), rgba(52,18,68,0.7))',
+                  background: `radial-gradient(circle at 22% 38%, ${rimGlowColor}38, transparent 52%), radial-gradient(circle at 78% 60%, ${track.c2 || '#38bdf8'}33, transparent 55%), linear-gradient(135deg, rgba(16,12,38,0.72), rgba(10,28,44,0.62), rgba(32,14,48,0.72))`,
                 }}
               />
             ) : glassTint === 'dark' ? (
-              <div className="absolute inset-0 bg-gradient-to-br from-[#0b0e13]/76 via-[#12161f]/68 to-[#07090d]/85 backdrop-blur-[10px]" />
+              <div
+                className="absolute inset-0 backdrop-blur-[10px]"
+                style={{
+                  background: `radial-gradient(circle at 46% 48%, ${rimGlowColor}30, transparent 56%), radial-gradient(circle at 82% 24%, ${track.c2 || rimGlowColor}26, transparent 52%), linear-gradient(135deg, rgba(8,10,15,0.78), rgba(12,15,22,0.64), rgba(6,8,12,0.84))`,
+                }}
+              />
             ) : (
-              <div className="absolute inset-0 bg-gradient-to-br from-white/55 via-white/32 to-white/45 backdrop-blur-[10px]" />
+              <div
+                className="absolute inset-0 backdrop-blur-[10px]"
+                style={{
+                  background: `radial-gradient(circle at 46% 48%, ${rimGlowColor}36, transparent 56%), linear-gradient(135deg, rgba(255,255,255,0.46), rgba(255,255,255,0.24), rgba(255,255,255,0.4))`,
+                }}
+              />
             )
+          ) : isLandscape ? (
+            <div
+              className="absolute inset-0 backdrop-blur-[10px]"
+              style={{
+                background: `radial-gradient(circle at 28% 50%, ${rimGlowColor}42, transparent 52%), radial-gradient(circle at 78% 22%, ${track.c2 || rimGlowColor}30, transparent 50%), linear-gradient(145deg, rgba(6,8,12,0.62), rgba(7,10,15,0.74), rgba(4,6,9,0.9))`,
+              }}
+            />
           ) : glassTint === 'aurora' ? (
             <div className="absolute inset-0 bg-gradient-to-b from-[#170f2e]/62 via-[#091826]/74 to-[#05080a]/96" />
           ) : (
@@ -659,17 +826,24 @@ export function NowPlaying({
             <div
               className="absolute inset-0 transition-opacity duration-150"
               style={{
-                opacity: 0.14 + beatBass * 0.34,
+                opacity: 0.16 + beatBass * 0.36,
                 background:
                   glassTint === 'aurora'
-                    ? `radial-gradient(circle at 50% 44%, rgba(168,85,247,0.45), rgba(34,211,238,0.22) 45%, transparent 72%)`
-                    : `radial-gradient(circle at 50% 44%, ${rimGlowColor}66, transparent 68%)`,
+                    ? `radial-gradient(circle at 48% 46%, ${rimGlowColor}66, rgba(168,85,247,0.34) 42%, transparent 72%)`
+                    : `radial-gradient(circle at ${isLandscape && !isKaca ? '30% 50%' : '50% 46%'}, ${rimGlowColor}72, transparent 66%)`,
               }}
             />
           )}
         </div>
       ) : (
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0b0e11] to-[#050608]" />
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: isLandscape
+              ? `radial-gradient(circle at 30% 50%, ${rimGlowColor}26, transparent 52%), linear-gradient(145deg, #0b0e11, #050608)`
+              : 'linear-gradient(to bottom, #0b0e11, #050608)',
+          }}
+        />
       )}
 
       {/* Full-bleed hero artwork backdrop when Portrait + "Tegak" */}
@@ -692,45 +866,86 @@ export function NowPlaying({
       {/* ===================== LANDSCAPE VIEW (Hanya Klasik & Kartu Kaca) ===================== */}
       {isLandscape ? (
         isKaca ? (
-          /* LANDSCAPE KARTU KACA — 3-Column Studio View (Left Glass Player Card | Center Cover + Spectrum | Right Chords & Per-Kata Lyrics) */
+          /* LANDSCAPE KARTU KACA — 3-Column Song-Matched Studio View */
           <div
-            className={`relative z-10 flex-1 flex flex-col justify-between px-5 lg:px-8 pt-2.5 pb-3 overflow-hidden select-none ${
-              lightKacaUi ? 'text-[#14171c]' : 'text-white'
+            className={`relative z-10 flex-1 flex flex-col justify-between px-4 sm:px-5 lg:px-7 pt-2 pb-2.5 overflow-hidden select-none ${
+              lightKacaUi ? 'text-[#12151a]' : 'text-white'
             }`}
           >
-            {/* Top Centered Subtle Close/Grab Pill */}
-            <div className="flex items-center justify-center shrink-0">
+            {/* Top Bar: Subtle Close Chevron + Center Grab Pill + Quick Portrait Toggle */}
+            <div className="flex items-center justify-between gap-2 shrink-0 h-7">
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Tutup pemutar"
+                className={`tap-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
+                  lightKacaUi
+                    ? 'bg-white/50 text-[#12151a]/80 hover:bg-white/75'
+                    : 'bg-white/[0.08] text-white/80 hover:bg-white/[0.15]'
+                }`}
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span className="truncate max-w-[140px]">{sourceLabel || 'Sedang diputar'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Geser turun untuk menutup"
                 className={`tap-press w-12 h-1.5 rounded-full cursor-pointer transition-colors ${
                   lightKacaUi ? 'bg-black/25 hover:bg-black/40' : 'bg-white/30 hover:bg-white/50'
                 }`}
               />
+
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateSettings({ orientationMode: 'portrait' });
+                  onToast('Mode Potret Aktif');
+                }}
+                aria-label="Kembali ke mode potret"
+                title="Ubah ke Mode Potret"
+                className={`tap-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
+                  lightKacaUi
+                    ? 'bg-white/50 text-[#12151a]/80 hover:bg-white/75'
+                    : 'bg-white/[0.08] text-white/80 hover:bg-white/[0.15]'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ background: rimGlowColor, boxShadow: `0 0 8px ${rimGlowColor}` }}
+                />
+                <span>{isFullResolving ? 'Memuat...' : codecBadge}</span>
+                <RotateCw className="w-3 h-3 opacity-75" />
+              </button>
             </div>
 
-            {/* Main 3-Column Stage */}
-            <div className="flex-1 min-h-0 flex items-center justify-between gap-4 lg:gap-7 py-2">
-              {/* COLUMN 1: Left Frosted Glass Mini Player Card */}
+            {/* Main Responsive 3-Column Stage */}
+            <div className="flex-1 min-h-0 grid grid-cols-[minmax(200px,1fr)_auto_minmax(210px,1.2fr)] items-center gap-3.5 sm:gap-5 lg:gap-7 py-1.5">
+              {/* COLUMN 1: Left Frosted Glass Mini Player Card (Song-Matched Rim Glow) */}
               <div
-                className={`relative w-[248px] sm:w-[266px] lg:w-[292px] shrink-0 rounded-[26px] p-4 backdrop-blur-2xl border space-y-3 transition-all ${
+                className={`relative w-full max-w-[300px] justify-self-end rounded-[24px] p-3.5 sm:p-4 backdrop-blur-2xl border space-y-2.5 sm:space-y-3 transition-all ${
                   lightKacaUi
-                    ? 'bg-white/70 border-white/85 text-[#14171c] shadow-[0_20px_50px_rgba(0,0,0,0.18),inset_0_1px_0_rgba(255,255,255,0.95)]'
+                    ? 'bg-white/72 border-white/85 text-[#12151a]'
                     : glassTint === 'aurora'
-                    ? 'bg-[#1a1536]/62 border-fuchsia-300/32 text-white shadow-[0_22px_54px_rgba(88,28,135,0.45),inset_0_1px_0_rgba(255,255,255,0.22)]'
-                    : 'bg-[#11151d]/74 border-white/18 text-white shadow-[0_20px_50px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.2)]'
+                    ? 'bg-[#171230]/68 border-white/20 text-white'
+                    : 'bg-[#0e121a]/74 border-white/16 text-white'
                 }`}
+                style={{
+                  boxShadow: lightKacaUi
+                    ? `0 20px 46px rgba(0,0,0,0.16), 0 0 34px ${rimGlowColor}26, inset 0 1px 0 rgba(255,255,255,0.95)`
+                    : `0 22px 54px rgba(0,0,0,0.56), 0 0 36px ${rimGlowColor}28, inset 0 1px 0 rgba(255,255,255,0.18)`,
+                }}
               >
                 {/* Header: Title/Artist + 3 icons [AudioLines, Heart, More] */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-[15.5px] font-extrabold tracking-tight truncate leading-tight">
+                    <h2 className="text-[15px] sm:text-[16px] font-extrabold tracking-[-0.02em] truncate leading-tight">
                       {track.title}
                     </h2>
                     <p
-                      className={`text-[12.5px] font-medium truncate mt-0.5 ${
-                        lightKacaUi ? 'text-[#14171c]/65' : 'text-white/65'
+                      className={`text-[12px] sm:text-[12.5px] font-medium truncate mt-0.5 ${
+                        lightKacaUi ? 'text-[#12151a]/65' : 'text-white/65'
                       }`}
                     >
                       {track.artist}
@@ -742,29 +957,31 @@ export function NowPlaying({
                       onClick={() => setSuaraOpen(true)}
                       aria-label="Pengaturan suara"
                       title="Suara & Efek"
-                      className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      className={`tap-press w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
                         settings.soundStyle !== 'asli'
-                          ? 'text-[#16a34a]'
+                          ? ''
                           : lightKacaUi
-                          ? 'text-[#14171c]/80 hover:bg-black/10'
+                          ? 'text-[#12151a]/80 hover:bg-black/10'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
+                      style={settings.soundStyle !== 'asli' ? { color: rimGlowColor } : undefined}
                     >
-                      <AudioLines className="w-[17px] h-[17px]" />
+                      <AudioLines className="w-[16px] h-[16px]" />
                     </button>
                     <button
                       type="button"
                       onClick={onToggleLove}
                       aria-label={isLiked ? 'Hapus favorit' : 'Tambah favorit'}
-                      className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      className={`tap-press w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
                         isLiked
-                          ? 'text-[#16a34a]'
+                          ? ''
                           : lightKacaUi
-                          ? 'text-[#14171c]/80 hover:bg-black/10'
+                          ? 'text-[#12151a]/80 hover:bg-black/10'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
+                      style={isLiked ? { color: rimGlowColor } : undefined}
                     >
-                      <Heart className={`w-[17px] h-[17px] ${isLiked ? 'fill-current' : ''}`} />
+                      <Heart className={`w-[16px] h-[16px] ${isLiked ? 'fill-current' : ''}`} />
                     </button>
                     <button
                       type="button"
@@ -773,36 +990,34 @@ export function NowPlaying({
                         setMoreOpen((v) => !v);
                       }}
                       aria-label="Opsi pemutar"
-                      className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
-                        lightKacaUi ? 'text-[#14171c]/80 hover:bg-black/10' : 'text-white/85 hover:bg-white/10'
+                      className={`tap-press w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                        lightKacaUi ? 'text-[#12151a]/80 hover:bg-black/10' : 'text-white/85 hover:bg-white/10'
                       }`}
                     >
-                      <MoreHorizontal className="w-[18px] h-[18px]" />
+                      <MoreHorizontal className="w-[17px] h-[17px]" />
                     </button>
                   </div>
                 </div>
 
                 {renderMorePopover('right-2 top-12')}
 
-                {/* Ticked Scrubber Bar */}
-                <div className="space-y-1.5 pt-0.5">
+                {/* Song-Matched Ticked Scrubber Bar */}
+                <div className="space-y-1">
                   <div className="relative h-5 flex items-center">
                     <div
                       className={`relative w-full h-[5px] rounded-full overflow-hidden ${
-                        lightKacaUi ? 'bg-black/16' : 'bg-white/18'
+                        lightKacaUi ? 'bg-black/15' : 'bg-white/18'
                       }`}
                     >
-                      {/* Chapter / Section Micro Ticks */}
                       {sectionMarkers.map((mark, idx) => (
                         <span
                           key={idx}
                           className={`pointer-events-none absolute top-0 bottom-0 w-[2px] ${
-                            lightKacaUi ? 'bg-black/22' : 'bg-white/30'
+                            lightKacaUi ? 'bg-black/20' : 'bg-white/28'
                           }`}
                           style={{ left: `${mark * 100}%` }}
                         />
                       ))}
-                      {/* Saved Moments Golden Ticks */}
                       {track.duration > 0 &&
                         trackMoments.map((m) => (
                           <span
@@ -812,17 +1027,22 @@ export function NowPlaying({
                           />
                         ))}
                       <div
-                        className={`h-full rounded-full transition-[width] duration-75 ${
-                          lightKacaUi ? 'bg-[#14171c]/75' : 'bg-white'
-                        }`}
-                        style={{ width: `${pct}%` }}
+                        className="h-full rounded-full transition-[width] duration-75"
+                        style={{
+                          width: `${pct}%`,
+                          background: lightKacaUi
+                            ? `linear-gradient(90deg, ${rimGlowColor}, #14171c)`
+                            : `linear-gradient(90deg, ${rimGlowColor}, #ffffff)`,
+                        }}
                       />
                     </div>
                     <span
-                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full shadow transition-[left] duration-75 ${
-                        lightKacaUi ? 'bg-[#14171c]' : 'bg-white'
-                      }`}
-                      style={{ left: `${pct}%` }}
+                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full transition-[left] duration-75"
+                      style={{
+                        left: `${pct}%`,
+                        background: lightKacaUi ? '#14171c' : '#ffffff',
+                        boxShadow: `0 0 12px ${rimGlowColor}`,
+                      }}
                     />
                     <input
                       type="range"
@@ -837,7 +1057,7 @@ export function NowPlaying({
                   </div>
                   <div
                     className={`flex items-center justify-between text-[11px] font-bold tabular-nums ${
-                      lightKacaUi ? 'text-[#14171c]/75' : 'text-white/75'
+                      lightKacaUi ? 'text-[#12151a]/72' : 'text-white/75'
                     }`}
                   >
                     <span>{formatTime(currentTime)}</span>
@@ -845,50 +1065,92 @@ export function NowPlaying({
                   </div>
                 </div>
 
-                {/* Transport Controls */}
-                <div className="flex items-center justify-center gap-6 py-0.5">
+                {/* Transport Controls with Shuffle / Repeat + Song-Accented Play */}
+                <div className="flex items-center justify-between gap-1 py-0.5">
+                  <button
+                    type="button"
+                    onClick={onToggleShuffle}
+                    aria-label="Acak urutan"
+                    className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      shuffle
+                        ? ''
+                        : lightKacaUi
+                        ? 'text-[#12151a]/55 hover:text-[#12151a]'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                    style={shuffle ? { color: rimGlowColor } : undefined}
+                  >
+                    <Shuffle className="w-[15px] h-[15px]" />
+                  </button>
                   <button
                     type="button"
                     onClick={onPrev}
                     aria-label="Lagu sebelumnya"
-                    className="tap-press w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+                    className="tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer hover:opacity-80"
                   >
-                    <Rewind className="w-6 h-6 fill-current" />
+                    <Rewind className="w-5 h-5 fill-current" />
                   </button>
                   <button
                     type="button"
                     onClick={onTogglePlay}
                     aria-label={isPlaying ? 'Jeda' : 'Putar'}
-                    className="tap-press w-12 h-12 rounded-full flex items-center justify-center cursor-pointer"
+                    className="tap-press w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-transform"
+                    style={{
+                      background: lightKacaUi ? '#12151a' : '#ffffff',
+                      color: lightKacaUi ? '#ffffff' : '#090b10',
+                      boxShadow: `0 10px 26px ${rimGlowColor}4d`,
+                    }}
                   >
                     {isPlaying ? (
-                      <Pause className="w-8 h-8 fill-current" />
+                      <Pause className="w-6 h-6 fill-current" />
                     ) : (
-                      <Play className="w-8 h-8 fill-current ml-0.5" />
+                      <Play className="w-6 h-6 fill-current ml-0.5" />
                     )}
                   </button>
                   <button
                     type="button"
                     onClick={onNext}
                     aria-label="Lagu berikutnya"
-                    className="tap-press w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+                    className="tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer hover:opacity-80"
                   >
-                    <FastForward className="w-6 h-6 fill-current" />
+                    <FastForward className="w-5 h-5 fill-current" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onCycleRepeat}
+                    aria-label="Ulangi lagu"
+                    className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      repeat !== 'off'
+                        ? ''
+                        : lightKacaUi
+                        ? 'text-[#12151a]/55 hover:text-[#12151a]'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                    style={repeat !== 'off' ? { color: rimGlowColor } : undefined}
+                  >
+                    {repeat === 'one' ? (
+                      <Repeat1 className="w-[15px] h-[15px]" />
+                    ) : (
+                      <Repeat className="w-[15px] h-[15px]" />
+                    )}
                   </button>
                 </div>
 
                 {/* Live Volume Bar */}
-                <div className="flex items-center gap-2 pt-0.5">
-                  <Volume1 className={`w-3.5 h-3.5 shrink-0 ${lightKacaUi ? 'text-[#14171c]/60' : 'text-white/55'}`} />
+                <div className="flex items-center gap-2">
+                  <Volume1 className={`w-3.5 h-3.5 shrink-0 ${lightKacaUi ? 'text-[#12151a]/60' : 'text-white/55'}`} />
                   <div className="relative flex-1 h-4 flex items-center">
                     <div
                       className={`w-full h-[5px] rounded-full overflow-hidden ${
-                        lightKacaUi ? 'bg-black/18' : 'bg-white/20'
+                        lightKacaUi ? 'bg-black/16' : 'bg-white/20'
                       }`}
                     >
                       <div
-                        className={`h-full rounded-full ${lightKacaUi ? 'bg-[#14171c]/70' : 'bg-white/90'}`}
-                        style={{ width: `${settings.volume}%` }}
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${settings.volume}%`,
+                          background: lightKacaUi ? '#14171c' : rimGlowColor,
+                        }}
                       />
                     </div>
                     <input
@@ -902,25 +1164,22 @@ export function NowPlaying({
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     />
                   </div>
-                  <Volume2 className={`w-3.5 h-3.5 shrink-0 ${lightKacaUi ? 'text-[#14171c]/60' : 'text-white/55'}`} />
+                  <Volume2 className={`w-3.5 h-3.5 shrink-0 ${lightKacaUi ? 'text-[#12151a]/60' : 'text-white/55'}`} />
                 </div>
               </div>
 
-              {/* COLUMN 2: Center Square Album Artwork + Beat Halo / Liquid Spectrum + Tahan Sampul */}
-              <div className="relative flex flex-col items-center justify-center gap-2.5 shrink-0">
-                {/* Beat-reactive halo ring behind artwork */}
+              {/* COLUMN 2: Center Square Album Artwork + Song-Matched Halo / Liquid Spectrum */}
+              <div className="relative flex flex-col items-center justify-center gap-2 shrink-0 px-1">
                 {(vizMode === 'ring' || beatGlow) && isPlaying && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute w-[min(68vh,278px)] aspect-square rounded-[28px] transition-transform duration-100"
+                    className="pointer-events-none absolute w-[min(64vh,268px)] aspect-square rounded-[30px] transition-transform duration-100"
                     style={{
                       transform: `scale(${1.02 + beatBass * 0.1})`,
-                      boxShadow: `0 0 ${24 + beatBass * 46}px ${
-                        glassTint === 'aurora' ? '#c084fc88' : `${rimGlowColor}77`
-                      }`,
+                      boxShadow: `0 0 ${28 + beatBass * 48}px ${rimGlowColor}78`,
                       border:
                         vizMode === 'ring'
-                          ? `2px solid ${glassTint === 'aurora' ? 'rgba(216,180,254,0.65)' : 'rgba(255,255,255,0.55)'}`
+                          ? `2px solid ${rimGlowColor}aa`
                           : 'none',
                     }}
                   />
@@ -929,22 +1188,34 @@ export function NowPlaying({
                 <div
                   {...makeCoverHoldHandlers()}
                   title="Tahan gambar sampul untuk ganti tampilan pemutar"
-                  className={`relative h-[min(62vh,252px)] aspect-square rounded-[22px] overflow-hidden border transition-all duration-300 cursor-pointer ${
+                  className={`relative rounded-[24px] overflow-hidden border transition-all duration-300 cursor-pointer ${
+                    showYtVideo
+                      ? 'h-[min(52vh,228px)] aspect-video'
+                      : 'h-[min(60vh,262px)] aspect-square'
+                  } ${
                     holdingCover
                       ? 'scale-[0.96] ring-4 ring-white border-white shadow-[0_0_38px_rgba(255,255,255,0.45)]'
-                      : 'border-white/25 shadow-[0_26px_64px_rgba(0,0,0,0.42)] hover:scale-[1.01]'
+                      : showYtVideo
+                      ? 'border-white/[0.1]'
+                      : 'border-white/25 hover:scale-[1.01]'
                   }`}
+                  style={{
+                    boxShadow: `0 26px 64px rgba(0,0,0,0.44), 0 0 42px ${rimGlowColor}38`,
+                  }}
                 >
-                  <img
-                    src={track.cover}
-                    alt={track.title}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover pointer-events-none ${
-                      isPlaying && settings.pMovingCover ? 'cover-breath' : ''
-                    }`}
-                  />
+                  {showYtVideo ? (
+                    renderYtVideoIframe()
+                  ) : (
+                    <img
+                      src={track.cover}
+                      alt={track.title}
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full object-cover pointer-events-none ${
+                        isPlaying && settings.pMovingCover ? 'cover-breath' : ''
+                      }`}
+                    />
+                  )}
 
-                  {/* Floating Emoji Vibe Reactions overlay */}
                   {floatingVibes.map((fv) => (
                     <span
                       key={fv.id}
@@ -963,21 +1234,22 @@ export function NowPlaying({
                     </div>
                   )}
                 </div>
+                {renderYtControls()}
 
-                {/* Live 20-bar Audio Spectrum below cover when Bar Irama is active */}
+                {/* Live 20-bar Audio Spectrum colored to match the song */}
                 {vizMode === 'bar' && (
                   <div className="flex items-end justify-center gap-[3px] h-5 px-2" aria-hidden="true">
                     {spectrumBars.map((val, i) => (
                       <span
                         key={i}
-                        className={`w-[3px] rounded-full transition-[height] duration-75 ${
-                          lightKacaUi
-                            ? 'bg-[#14171c]/70'
-                            : glassTint === 'aurora'
-                            ? 'bg-gradient-to-t from-cyan-300 to-fuchsia-300'
-                            : 'bg-white/85'
-                        }`}
-                        style={{ height: `${Math.max(3, Math.round(val * 20))}px` }}
+                        className="w-[3px] rounded-full transition-[height] duration-75"
+                        style={{
+                          height: `${Math.max(3, Math.round(val * 20))}px`,
+                          background: lightKacaUi
+                            ? `linear-gradient(to top, ${rimGlowColor}, #14171c)`
+                            : `linear-gradient(to top, ${rimGlowColor}, #ffffff)`,
+                          opacity: isPlaying ? 0.92 : 0.4,
+                        }}
                       />
                     ))}
                   </div>
@@ -985,26 +1257,26 @@ export function NowPlaying({
               </div>
 
               {/* COLUMN 3: Right Synced Lyrics / Chords & Queue Panel */}
-              <div className="flex-1 min-w-[230px] max-w-[360px] h-full flex flex-col justify-between gap-2 min-h-0">
+              <div className="w-full max-w-[380px] h-full flex flex-col justify-between gap-2 min-h-0">
                 {/* Top Pill Switcher [ Lirik | Berikutnya ] + AA Font Sizer */}
                 <div className="flex items-center justify-between gap-2 shrink-0">
                   <div
                     className={`grid grid-cols-2 p-1 rounded-full border backdrop-blur-xl ${
                       lightKacaUi
-                        ? 'bg-black/10 border-black/10'
+                        ? 'bg-white/40 border-black/10'
                         : 'bg-white/[0.1] border-white/14'
                     }`}
                   >
                     <button
                       type="button"
                       onClick={() => setKacaRightTab('lyrics')}
-                      className={`tap-press px-4 py-1.5 rounded-full text-[12.5px] font-bold transition-all cursor-pointer ${
+                      className={`tap-press px-4 py-1.5 rounded-full text-[12px] font-bold transition-all cursor-pointer ${
                         kacaRightTab === 'lyrics'
                           ? lightKacaUi
-                            ? 'bg-white text-[#14171c] shadow-sm'
+                            ? 'bg-white text-[#12151a] shadow-sm'
                             : 'bg-white/24 text-white shadow-sm'
                           : lightKacaUi
-                          ? 'text-[#14171c]/70'
+                          ? 'text-[#12151a]/70'
                           : 'text-white/65'
                       }`}
                     >
@@ -1013,13 +1285,13 @@ export function NowPlaying({
                     <button
                       type="button"
                       onClick={() => setKacaRightTab('queue')}
-                      className={`tap-press px-3.5 py-1.5 rounded-full text-[12.5px] font-bold transition-all cursor-pointer ${
+                      className={`tap-press px-3.5 py-1.5 rounded-full text-[12px] font-bold transition-all cursor-pointer ${
                         kacaRightTab === 'queue'
                           ? lightKacaUi
-                            ? 'bg-white text-[#14171c] shadow-sm'
+                            ? 'bg-white text-[#12151a] shadow-sm'
                             : 'bg-white/24 text-white shadow-sm'
                           : lightKacaUi
-                          ? 'text-[#14171c]/70'
+                          ? 'text-[#12151a]/70'
                           : 'text-white/65'
                       }`}
                     >
@@ -1037,17 +1309,16 @@ export function NowPlaying({
                     }}
                     aria-label="Ubah ukuran teks lirik"
                     className={`tap-press px-2.5 py-1.5 rounded-full font-extrabold tracking-tight cursor-pointer flex items-baseline gap-0.5 ${
-                      lightKacaUi ? 'text-[#14171c]/85 hover:bg-black/10' : 'text-white/90 hover:bg-white/10'
+                      lightKacaUi ? 'text-[#12151a]/85 hover:bg-black/10' : 'text-white/90 hover:bg-white/10'
                     }`}
                   >
                     <span className="text-[11px]">A</span>
-                    <span className="text-[16px]">A</span>
+                    <span className="text-[15px]">A</span>
                   </button>
                 </div>
 
                 {kacaRightTab === 'lyrics' ? (
-                  <div className="flex-1 min-h-0 flex flex-col gap-2">
-                    {/* Versi mudah · Capo · Kunci dasar interactive pill */}
+                  <div className="flex-1 min-h-0 flex flex-col gap-1.5">
                     {chordProg && (
                       <div className="flex items-center justify-between gap-1.5 shrink-0">
                         <button
@@ -1057,43 +1328,43 @@ export function NowPlaying({
                             onUpdateSettings({ chordCapo: nextCapo, showInlineChords: true });
                             onToast(`Capo ${nextCapo} · Kunci dasar ${getTrackChordProgression(track.title, nextCapo).baseKey}`);
                           }}
-                          className={`tap-press flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-semibold cursor-pointer truncate ${
+                          className={`tap-press flex-1 flex items-center justify-center gap-1.5 px-3 py-1 rounded-full border text-[10.5px] font-semibold cursor-pointer truncate ${
                             lightKacaUi
-                              ? 'bg-white/65 border-black/12 text-[#14171c] shadow-sm'
-                              : 'bg-white/[0.1] border-white/14 text-white/90'
+                              ? 'bg-white/65 border-black/12 text-[#12151a] shadow-sm'
+                              : 'bg-white/[0.08] border-white/14 text-white/90'
                           }`}
                         >
-                          <Guitar className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+                          <Guitar className="w-3.5 h-3.5 shrink-0" style={{ color: rimGlowColor }} />
                           <span className="truncate tabular-nums">
-                            Versi mudah · Capo {settings.chordCapo ?? 4} · Kunci dasar: {chordProg.baseKey}
+                            Capo {settings.chordCapo ?? 4} · Kunci {chordProg.baseKey}
                           </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => onUpdateSettings({ showInlineChords: !showInlineChords })}
                           title="Tampilkan / sembunyikan chord di atas lirik"
-                          className={`tap-press px-2.5 py-1.5 rounded-full border text-[10.5px] font-bold cursor-pointer shrink-0 ${
+                          className={`tap-press px-2.5 py-1 rounded-full border text-[10.5px] font-bold cursor-pointer shrink-0 ${
                             showInlineChords
-                              ? 'bg-[#3b82f6] text-white border-[#3b82f6]'
+                              ? 'text-[#051018] border-transparent'
                               : lightKacaUi
-                              ? 'bg-white/50 text-[#14171c]/65 border-black/10'
+                              ? 'bg-white/50 text-[#12151a]/65 border-black/10'
                               : 'bg-white/10 text-white/65 border-white/12'
                           }`}
+                          style={showInlineChords ? { background: rimGlowColor } : undefined}
                         >
                           Chord
                         </button>
                       </div>
                     )}
 
-                    {/* Source Meta Line */}
                     <div
                       className={`flex items-center justify-between text-[10.5px] font-semibold px-0.5 shrink-0 ${
-                        lightKacaUi ? 'text-[#14171c]/55' : 'text-white/55'
+                        lightKacaUi ? 'text-[#12151a]/60' : 'text-white/55'
                       }`}
                     >
                       <span className="inline-flex items-center gap-1.5">
-                        <AudioLines className="w-3 h-3" />
-                        <span>{isLyricsLoading ? 'Mengambil lirik...' : 'LrcLib · per kata'}</span>
+                        <AudioLines className="w-3 h-3" style={{ color: rimGlowColor }} />
+                        <span>{isLyricsLoading ? 'Mengambil lirik...' : 'Lirik tersinkron'}</span>
                       </span>
                       <button
                         type="button"
@@ -1104,98 +1375,117 @@ export function NowPlaying({
                       </button>
                     </div>
 
-                    {/* Scrollable Word-by-Word Lyrics + Chord Chips */}
                     <div
                       ref={kacaLyricScrollRef}
-                      className="flex-1 overflow-y-auto no-scrollbar space-y-3 py-1 pr-1"
+                      className="flex-1 overflow-y-auto no-scrollbar space-y-2.5 py-1 pr-1"
                     >
-                      {track.lyrics.map((line, idx) => {
-                        const active = idx === activeLyricIdx;
-                        const words = line.text.split(/\s+/).filter(Boolean);
-                        const lineChord =
-                          chordProg ? chordProg.transposed[idx % chordProg.transposed.length] : 'Am';
-                        const secLabel =
-                          idx === 0 ? 'Intro' : idx === 2 ? 'Bait' : idx === 5 ? 'Reff' : null;
-                        return (
-                          <div key={`${track.id}-kl-${idx}`} data-klidx={idx} className="space-y-1">
-                            {secLabel && (
-                              <div
-                                className={`text-[10px] font-bold uppercase tracking-wider ${
-                                  lightKacaUi ? 'text-[#14171c]/45' : 'text-white/45'
-                                }`}
-                              >
-                                {secLabel}
-                              </div>
-                            )}
-                            {showInlineChords && (
-                              <div>
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                                    active
-                                      ? lightKacaUi
-                                        ? 'bg-[#2563eb]/20 text-[#1d4ed8] border border-[#2563eb]/40'
-                                        : 'bg-sky-400/25 text-sky-200 border border-sky-300/40'
-                                      : lightKacaUi
-                                      ? 'bg-[#3b82f6]/12 text-[#2563eb]/75'
-                                      : 'bg-sky-400/15 text-sky-300/75'
-                                  }`}
-                                >
-                                  {lineChord}
-                                </span>
-                              </div>
-                            )}
+                      {track.lyrics.length === 0 ? (
+                        <div
+                          className={`h-full flex flex-col items-center justify-center text-center px-4 gap-2 ${
+                            lightKacaUi ? 'text-[#12151a]/60' : 'text-white/55'
+                          }`}
+                        >
+                          <MessageSquareText className="w-6 h-6 opacity-60" />
+                          <p className="text-xs font-semibold">
+                            {isLyricsLoading ? 'Mencari lirik lagu...' : 'Lirik belum tersedia'}
+                          </p>
+                          {!isLyricsLoading && (
                             <button
                               type="button"
-                              onClick={() => {
-                                onSeek(Math.max(0, Math.min(track.duration - 1, line.t - lyricOffsetSec)));
-                                if (!isPlaying) onTogglePlay();
-                              }}
-                              style={{ fontSize: `${Math.max(15, Math.min(24, settings.lyrSize))}px` }}
-                              className={`block w-full text-left font-extrabold leading-snug transition-all cursor-pointer ${
-                                active
-                                  ? 'scale-[1.01] origin-left'
-                                  : lightKacaUi
-                                  ? 'text-[#14171c]/45 hover:text-[#14171c]/75'
-                                  : 'text-white/45 hover:text-white/75'
-                              }`}
+                              onClick={() => onRefreshLyrics(track)}
+                              className="tap-press px-3 py-1.5 rounded-full text-[11px] font-bold cursor-pointer"
+                              style={{ background: `${rimGlowColor}28`, color: lightKacaUi ? '#12151a' : '#fff' }}
                             >
-                              {active ? (
-                                <span className="inline-flex flex-wrap gap-x-1.5">
-                                  {words.map((word, wIdx) => {
-                                    const wordPos = (wIdx + 0.35) / Math.max(1, words.length);
-                                    const lit = activeLineProgress >= wordPos - 0.12;
-                                    return (
-                                      <span
-                                        key={`${idx}-${wIdx}`}
-                                        className={`transition-colors duration-150 ${
-                                          lit
-                                            ? lightKacaUi
-                                              ? 'text-[#0b0d11]'
-                                              : 'text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.45)]'
-                                            : lightKacaUi
-                                            ? 'text-[#14171c]/45'
-                                            : 'text-white/50'
-                                        }`}
-                                      >
-                                        {word}
-                                      </span>
-                                    );
-                                  })}
-                                </span>
-                              ) : (
-                                line.text
-                              )}
+                              Cari lirik
                             </button>
-                          </div>
-                        );
-                      })}
+                          )}
+                        </div>
+                      ) : (
+                        track.lyrics.map((line, idx) => {
+                          const active = idx === activeLyricIdx;
+                          const words = line.text.split(/\s+/).filter(Boolean);
+                          const lineChord =
+                            chordProg ? chordProg.transposed[idx % chordProg.transposed.length] : 'Am';
+                          return (
+                            <div key={`${track.id}-kl-${idx}`} data-klidx={idx} className="space-y-0.5">
+                              {showInlineChords && (
+                                <div>
+                                  <span
+                                    className="inline-block px-2 py-0.5 rounded-full text-[9.5px] font-extrabold border"
+                                    style={
+                                      active
+                                        ? {
+                                            background: `${rimGlowColor}2e`,
+                                            borderColor: `${rimGlowColor}70`,
+                                            color: lightKacaUi ? '#12151a' : '#ffffff',
+                                          }
+                                        : {
+                                            background: lightKacaUi ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.08)',
+                                            borderColor: 'transparent',
+                                            color: lightKacaUi ? 'rgba(18,21,26,0.58)' : 'rgba(255,255,255,0.55)',
+                                          }
+                                    }
+                                  >
+                                    {lineChord}
+                                  </span>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSeek(Math.max(0, Math.min(track.duration - 1, line.t - lyricOffsetSec)));
+                                  if (!isPlaying) onTogglePlay();
+                                }}
+                                style={{ fontSize: `${Math.max(15, Math.min(23, settings.lyrSize))}px` }}
+                                className={`block w-full text-left font-extrabold leading-snug transition-all cursor-pointer ${
+                                  active
+                                    ? 'scale-[1.01] origin-left'
+                                    : lightKacaUi
+                                    ? 'text-[#12151a]/42 hover:text-[#12151a]/75'
+                                    : 'text-white/42 hover:text-white/75'
+                                }`}
+                              >
+                                {active ? (
+                                  <span className="inline-flex flex-wrap gap-x-1.5">
+                                    {words.map((word, wIdx) => {
+                                      const wordPos = (wIdx + 0.35) / Math.max(1, words.length);
+                                      const lit = activeLineProgress >= wordPos - 0.12;
+                                      return (
+                                        <span
+                                          key={`${idx}-${wIdx}`}
+                                          className="transition-colors duration-150"
+                                          style={{
+                                            color: lit
+                                              ? lightKacaUi
+                                                ? '#0b0d11'
+                                                : '#ffffff'
+                                              : lightKacaUi
+                                              ? 'rgba(18,21,26,0.38)'
+                                              : 'rgba(255,255,255,0.42)',
+                                            textShadow:
+                                              lit && !lightKacaUi ? `0 0 14px ${rimGlowColor}aa` : undefined,
+                                          }}
+                                        >
+                                          {word}
+                                        </span>
+                                      );
+                                    })}
+                                  </span>
+                                ) : (
+                                  line.text
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 ) : (
                   /* Berikutnya / Queue Tab */
                   <div className="flex-1 min-h-0 flex flex-col gap-2">
                     <div className="flex items-center justify-between text-[11px] font-bold px-0.5 shrink-0">
-                      <span className={lightKacaUi ? 'text-[#14171c]/65' : 'text-white/65'}>
+                      <span className={lightKacaUi ? 'text-[#12151a]/65' : 'text-white/65'}>
                         Antrean ({queue.length})
                       </span>
                       <div className="flex items-center gap-1">
@@ -1204,11 +1494,12 @@ export function NowPlaying({
                           onClick={onToggleShuffle}
                           className={`tap-press px-2 py-1 rounded-full text-[10.5px] font-bold cursor-pointer ${
                             shuffle
-                              ? 'bg-[#1ed760] text-[#051b0c]'
+                              ? 'text-[#051018]'
                               : lightKacaUi
-                              ? 'bg-black/10 text-[#14171c]/70'
+                              ? 'bg-black/10 text-[#12151a]/70'
                               : 'bg-white/10 text-white/75'
                           }`}
+                          style={shuffle ? { background: rimGlowColor } : undefined}
                         >
                           Acak
                         </button>
@@ -1217,11 +1508,12 @@ export function NowPlaying({
                           onClick={onCycleRepeat}
                           className={`tap-press px-2 py-1 rounded-full text-[10.5px] font-bold cursor-pointer ${
                             repeat !== 'off'
-                              ? 'bg-[#1ed760] text-[#051b0c]'
+                              ? 'text-[#051018]'
                               : lightKacaUi
-                              ? 'bg-black/10 text-[#14171c]/70'
+                              ? 'bg-black/10 text-[#12151a]/70'
                               : 'bg-white/10 text-white/75'
                           }`}
+                          style={repeat !== 'off' ? { background: rimGlowColor } : undefined}
                         >
                           {repeat === 'one' ? 'Ulang 1' : repeat === 'all' ? 'Ulang Semua' : 'Ulang'}
                         </button>
@@ -1235,15 +1527,16 @@ export function NowPlaying({
                             key={`${qt.id}-k-${idx}`}
                             type="button"
                             onClick={() => onPlayTrack(qt.id)}
-                            className={`tap-press w-full flex items-center gap-2.5 p-1.5 rounded-[14px] text-left cursor-pointer ${
+                            className={`tap-press w-full flex items-center gap-2.5 p-1.5 rounded-[14px] text-left cursor-pointer border ${
                               active
                                 ? lightKacaUi
-                                  ? 'bg-white/75 shadow-sm'
-                                  : 'bg-white/16'
+                                  ? 'bg-white/78 shadow-sm'
+                                  : 'bg-white/15'
                                 : lightKacaUi
-                                ? 'hover:bg-white/40'
-                                : 'hover:bg-white/[0.06]'
+                                ? 'border-transparent hover:bg-white/40'
+                                : 'border-transparent hover:bg-white/[0.06]'
                             }`}
+                            style={active ? { borderColor: `${rimGlowColor}66` } : undefined}
                           >
                             <img
                               src={qt.cover}
@@ -1253,15 +1546,14 @@ export function NowPlaying({
                             />
                             <div className="min-w-0 flex-1">
                               <div
-                                className={`text-[12.5px] font-bold truncate ${
-                                  active ? 'text-[#16a34a]' : ''
-                                }`}
+                                className="text-[12.5px] font-bold truncate"
+                                style={active ? { color: lightKacaUi ? '#0b0d11' : rimGlowColor } : undefined}
                               >
                                 {qt.title}
                               </div>
                               <div
                                 className={`text-[11px] truncate ${
-                                  lightKacaUi ? 'text-[#14171c]/60' : 'text-white/55'
+                                  lightKacaUi ? 'text-[#12151a]/60' : 'text-white/55'
                                 }`}
                               >
                                 {qt.artist}
@@ -1274,22 +1566,22 @@ export function NowPlaying({
                   </div>
                 )}
 
-                {/* Bottom 6-Icon Studio Utility Dock (DJ FX, Moon Sleep Timer, Headphones Suara, Speaker PowerAmp, Share, ListMusic) */}
-                <div className="flex items-center justify-between pt-1 shrink-0">
+                {/* Bottom 6-Icon Studio Utility Dock */}
+                <div className="flex items-center justify-between pt-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setDjOpen(true)}
                     aria-label="Meja DJ FX dan Vibe"
                     title="Meja DJ Live FX & Vibe"
-                    className={`tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                    className={`tap-press w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center cursor-pointer ${
                       djOpen
                         ? 'bg-amber-400 text-[#1c1200]'
                         : lightKacaUi
-                        ? 'text-amber-600 bg-amber-500/15 hover:bg-amber-500/25'
+                        ? 'text-amber-700 bg-amber-500/18 hover:bg-amber-500/28'
                         : 'text-amber-300 bg-amber-400/15 hover:bg-amber-400/25'
                     }`}
                   >
-                    <Zap className="w-[17px] h-[17px]" />
+                    <Zap className="w-[16px] h-[16px]" />
                   </button>
 
                   <button
@@ -1303,15 +1595,15 @@ export function NowPlaying({
                     }}
                     aria-label="Jam tidur"
                     title={`Jam Tidur: ${settings.pbSleepTimer}`}
-                    className={`tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                    className={`tap-press w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center cursor-pointer ${
                       settings.pbSleepTimer !== 'Mati'
                         ? 'bg-[#2563eb]/20 text-[#2563eb]'
                         : lightKacaUi
-                        ? 'text-[#14171c]/75 hover:bg-black/10'
+                        ? 'text-[#12151a]/75 hover:bg-black/10'
                         : 'text-white/80 hover:bg-white/10'
                     }`}
                   >
-                    <Moon className="w-[18px] h-[18px]" />
+                    <Moon className="w-[17px] h-[17px]" />
                   </button>
 
                   <button
@@ -1319,35 +1611,45 @@ export function NowPlaying({
                     onClick={() => setSuaraOpen(true)}
                     aria-label="Pengaturan suara & equalizer"
                     title="Suara, Equalizer & Karaoke"
-                    className={`tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                    className={`tap-press w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center cursor-pointer ${
                       settings.soundStyle !== 'asli'
-                        ? 'bg-[#16a34a]/20 text-[#16a34a]'
+                        ? ''
                         : lightKacaUi
-                        ? 'text-[#14171c]/75 hover:bg-black/10'
+                        ? 'text-[#12151a]/75 hover:bg-black/10'
                         : 'text-white/80 hover:bg-white/10'
                     }`}
+                    style={
+                      settings.soundStyle !== 'asli'
+                        ? { background: `${rimGlowColor}28`, color: lightKacaUi ? '#12151a' : rimGlowColor }
+                        : undefined
+                    }
                   >
-                    <Headphones className="w-[18px] h-[18px]" />
+                    <Headphones className="w-[17px] h-[17px]" />
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
-                      const nextBoost = (settings.volumeBoost ?? 145) >= 175 ? 130 : 185;
+                      const nextBoost = (settings.volumeBoost ?? 100) >= 175 ? 100 : 180;
                       onUpdateSettings({ volumeBoost: nextBoost, volume: Math.max(settings.volume, 90) });
-                      onToast(nextBoost >= 175 ? 'Power Amp Suara Besar Aktif!' : 'Power Amp Normal (130%)');
+                      onToast(nextBoost >= 175 ? 'Power Amp Suara Besar Aktif!' : 'Suara Jernih Normal (100%)');
                     }}
                     aria-label="Penguat suara"
                     title="Power Amp Booster"
-                    className={`tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
-                      (settings.volumeBoost ?? 145) >= 175
-                        ? 'bg-[#16a34a]/20 text-[#16a34a]'
+                    className={`tap-press w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                      (settings.volumeBoost ?? 100) >= 175
+                        ? ''
                         : lightKacaUi
-                        ? 'text-[#14171c]/75 hover:bg-black/10'
+                        ? 'text-[#12151a]/75 hover:bg-black/10'
                         : 'text-white/80 hover:bg-white/10'
                     }`}
+                    style={
+                      (settings.volumeBoost ?? 100) >= 175
+                        ? { background: `${rimGlowColor}28`, color: lightKacaUi ? '#12151a' : rimGlowColor }
+                        : undefined
+                    }
                   >
-                    <Speaker className="w-[18px] h-[18px]" />
+                    <Speaker className="w-[17px] h-[17px]" />
                   </button>
 
                   <button
@@ -1361,11 +1663,11 @@ export function NowPlaying({
                     }}
                     aria-label="Bagikan & Kartu Lirik"
                     title="Unduh Kartu Kutipan Lirik PNG"
-                    className={`tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
-                      lightKacaUi ? 'text-[#14171c]/75 hover:bg-black/10' : 'text-white/80 hover:bg-white/10'
+                    className={`tap-press w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                      lightKacaUi ? 'text-[#12151a]/75 hover:bg-black/10' : 'text-white/80 hover:bg-white/10'
                     }`}
                   >
-                    <Share2 className="w-[18px] h-[18px]" />
+                    <Share2 className="w-[17px] h-[17px]" />
                   </button>
 
                   <button
@@ -1376,24 +1678,64 @@ export function NowPlaying({
                     }}
                     aria-label="Buka panel lirik, momen & antrean"
                     title="Lirik Penuh, Momen & Antrean"
-                    className={`tap-press w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
-                      lightKacaUi ? 'text-[#14171c]/75 hover:bg-black/10' : 'text-white/80 hover:bg-white/10'
+                    className={`tap-press w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                      lightKacaUi ? 'text-[#12151a]/75 hover:bg-black/10' : 'text-white/80 hover:bg-white/10'
                     }`}
                   >
-                    <ListMusic className="w-[18px] h-[18px]" />
+                    <ListMusic className="w-[17px] h-[17px]" />
                   </button>
                 </div>
               </div>
             </div>
           </div>
         ) : (
-          /* LANDSCAPE KLASIK / TEGAK / VINYL / KASET — 2-Column Wide Player + Full-Width Bottom "Setelah ini" Bar */
-          <div className="relative z-10 flex-1 flex flex-col justify-between px-6 lg:px-10 pt-2.5 pb-3.5 overflow-hidden select-none">
-            <div className="flex-1 min-h-0 flex items-center justify-center gap-7 lg:gap-10">
-              {/* LEFT: Artwork / Vinyl / Kaset (Tahan sampul untuk ubah tampilan!) */}
+          /* LANDSCAPE KLASIK / VINYL / KASET — 2-Column Song-Matched Cinema View */
+          <div className="relative z-10 flex-1 flex flex-col justify-between px-5 sm:px-7 lg:px-10 pt-2.5 pb-3 overflow-hidden select-none">
+            {/* Compact Top Cinema Header */}
+            <div className="flex items-center justify-between gap-2 shrink-0 h-8">
+              <button
+                type="button"
+                onClick={onClose}
+                className="tap-press inline-flex items-center gap-1.5 min-w-0 text-left cursor-pointer group px-2 py-1 rounded-full hover:bg-white/10 transition-colors"
+              >
+                <ChevronDown className="w-4 h-4 text-white/75 group-hover:text-white shrink-0" />
+                <span className="text-[11.5px] font-bold text-white/80 truncate">
+                  {sourceLabel || 'Lagu sekarang'}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSuaraOpen(true)}
+                  className="tap-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/12 text-[10.5px] font-bold text-white/85 hover:text-white cursor-pointer"
+                >
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ background: rimGlowColor, boxShadow: `0 0 8px ${rimGlowColor}` }}
+                  />
+                  <span>{isFullResolving ? 'Memuat Full...' : codecBadge}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({ orientationMode: 'portrait' });
+                    onToast('Mode Potret Aktif');
+                  }}
+                  title="Ubah ke Mode Potret"
+                  aria-label="Ubah ke mode potret"
+                  className="tap-press w-7 h-7 rounded-full bg-white/[0.08] border border-white/12 flex items-center justify-center text-white/80 hover:text-white cursor-pointer"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 flex items-center justify-center gap-6 sm:gap-8 lg:gap-12 py-1">
+              {/* LEFT: Artwork / Vinyl / Kaset / Video Clip with Song-Matched Glow */}
               <div className="shrink-0 flex items-center justify-center">
                 {chordMode ? (
-                  <div className="w-[300px] sm:w-[330px] max-h-[82vh] overflow-y-auto no-scrollbar">
+                  <div className="w-[290px] sm:w-[325px] max-h-[78vh] overflow-y-auto no-scrollbar">
                     <GuitarChordView
                       track={track}
                       currentTime={currentTime}
@@ -1402,88 +1744,113 @@ export function NowPlaying({
                       onToast={onToast}
                     />
                   </div>
+                ) : showYtVideo ? (
+                  <div className="relative flex flex-col items-center gap-2">
+                    <div
+                      className="relative w-[min(46vw,380px)] aspect-video rounded-[24px] overflow-hidden border border-white/[0.1]"
+                      style={{
+                        boxShadow: `0 24px 64px rgba(0,0,0,0.52), 0 0 54px ${rimGlowColor}42`,
+                      }}
+                    >
+                      {renderYtVideoIframe()}
+                    </div>
+                    {renderYtControls()}
+                  </div>
                 ) : isVinyl ? (
-                  <div
-                    {...makeCoverHoldHandlers(onTogglePlay)}
-                    className={`relative w-[228px] h-[228px] flex items-center justify-center cursor-pointer transition-transform ${
-                      holdingCover ? 'scale-[0.96]' : ''
-                    }`}
-                  >
+                  <div className="relative flex flex-col items-center gap-2">
+                    {renderYtControls()}
                     <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-3 rounded-full blur-[38px]"
-                      style={{ background: rimGlowColor, opacity: isPlaying ? 0.36 : 0.14 }}
-                    />
-                    <div
-                      className={`relative w-[212px] h-[212px] rounded-full vinyl-grooves border border-white/15 shadow-2xl flex items-center justify-center vinyl-spin ${
-                        isPlaying ? '' : 'spin-paused'
+                      {...makeCoverHoldHandlers(onTogglePlay)}
+                      className={`relative w-[min(56vh,236px)] h-[min(56vh,236px)] flex items-center justify-center cursor-pointer transition-transform ${
+                        holdingCover ? 'scale-[0.96]' : ''
                       }`}
                     >
-                      <div className="w-[88px] h-[88px] rounded-full overflow-hidden border-[3px] border-black/80">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-2 rounded-full blur-[42px]"
+                        style={{ background: rimGlowColor, opacity: isPlaying ? 0.42 : 0.16 }}
+                      />
+                      <div
+                        className={`relative w-full h-full rounded-full vinyl-grooves border border-white/15 shadow-2xl flex items-center justify-center vinyl-spin ${
+                          isPlaying ? '' : 'spin-paused'
+                        }`}
+                      >
+                        <div className="w-[42%] h-[42%] rounded-full overflow-hidden border-[3px] border-black/80">
+                          <img
+                            src={track.cover}
+                            alt={track.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover pointer-events-none"
+                          />
+                        </div>
+                        <span className="absolute w-3 h-3 rounded-full bg-[#090b0d] border border-white/40" />
+                      </div>
+                    </div>
+                  </div>
+                ) : isKaset ? (
+                  <div className="relative flex flex-col items-center gap-2">
+                    {renderYtControls()}
+                    <div
+                      {...makeCoverHoldHandlers(onTogglePlay)}
+                      className={`w-[286px] rounded-[22px] bg-gradient-to-b from-[#23272f] to-[#12151a] border-2 border-white/18 p-3.5 shadow-2xl space-y-2.5 cursor-pointer transition-transform ${
+                        holdingCover ? 'scale-[0.96] ring-2 ring-white' : ''
+                      }`}
+                      style={{ boxShadow: `0 24px 58px rgba(0,0,0,0.6), 0 0 38px ${rimGlowColor}33` }}
+                    >
+                      <div className="flex items-center justify-between text-[8.5px] font-black tracking-[0.14em] text-white/40 uppercase">
+                        <span>⊕ SIDE A</span>
+                        <span>ZYNOVA HI-BIAS</span>
+                        <span>90M ⊕</span>
+                      </div>
+                      <div
+                        className="rounded-[12px] p-2.5 flex items-center gap-2.5"
+                        style={{ background: `linear-gradient(135deg, ${rimGlowColor}, ${track.c2 || '#0f172a'})` }}
+                      >
                         <img
                           src={track.cover}
                           alt={track.title}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover pointer-events-none"
+                          className="w-10 h-10 rounded-lg object-cover border border-white/30 shrink-0 pointer-events-none"
                         />
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-white truncate">{track.title}</div>
+                          <div className="text-[10.5px] font-semibold text-white/85 truncate">{track.artist}</div>
+                        </div>
                       </div>
-                      <span className="absolute w-3 h-3 rounded-full bg-[#090b0d] border border-white/40" />
-                    </div>
-                  </div>
-                ) : isKaset ? (
-                  <div
-                    {...makeCoverHoldHandlers(onTogglePlay)}
-                    className={`w-[288px] rounded-[22px] bg-gradient-to-b from-[#23272f] to-[#12151a] border-2 border-white/18 p-3.5 shadow-2xl space-y-2.5 cursor-pointer transition-transform ${
-                      holdingCover ? 'scale-[0.96] ring-2 ring-white' : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-[8.5px] font-black tracking-[0.14em] text-white/40 uppercase">
-                      <span>⊕ SIDE A</span>
-                      <span>AUVALYS HI-BIAS</span>
-                      <span>90M ⊕</span>
-                    </div>
-                    <div
-                      className="rounded-[12px] p-2.5 flex items-center gap-2.5"
-                      style={{ background: `linear-gradient(135deg, ${track.c1 || '#1ed760'}, ${track.c2 || '#0f172a'})` }}
-                    >
-                      <img
-                        src={track.cover}
-                        alt={track.title}
-                        referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-lg object-cover border border-white/30 shrink-0 pointer-events-none"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-black text-white truncate">{track.title}</div>
-                        <div className="text-[10.5px] font-semibold text-white/85 truncate">{track.artist}</div>
+                      <div className="rounded-[12px] bg-[#0a0c10] border border-white/15 px-4 py-2.5 flex items-center justify-between gap-2">
+                        <div className={`w-10 h-10 rounded-full border-2 border-white/75 reel-spin ${isPlaying ? '' : 'spin-paused'}`} />
+                        <div className="flex-1 h-6 rounded bg-[#161210] border border-white/10 overflow-hidden flex items-center justify-center">
+                          <span className="text-[8.5px] font-mono font-bold text-white/50">
+                            {isPlaying ? '▶ PLAY' : '❚❚ PAUSE'}
+                          </span>
+                        </div>
+                        <div className={`w-10 h-10 rounded-full border-2 border-white/75 reel-spin ${isPlaying ? '' : 'spin-paused'}`} />
                       </div>
-                    </div>
-                    <div className="rounded-[12px] bg-[#0a0c10] border border-white/15 px-4 py-2.5 flex items-center justify-between gap-2">
-                      <div className={`w-10 h-10 rounded-full border-2 border-white/75 reel-spin ${isPlaying ? '' : 'spin-paused'}`} />
-                      <div className="flex-1 h-6 rounded bg-[#161210] border border-white/10 overflow-hidden flex items-center justify-center">
-                        <span className="text-[8.5px] font-mono font-bold text-white/50">
-                          {isPlaying ? '▶ PLAY' : '❚❚ PAUSE'}
-                        </span>
-                      </div>
-                      <div className={`w-10 h-10 rounded-full border-2 border-white/75 reel-spin ${isPlaying ? '' : 'spin-paused'}`} />
                     </div>
                   </div>
                 ) : (
-                  <div className="relative flex flex-col items-center gap-2">
+                  <div className="relative flex flex-col items-center gap-2.5">
+                    {beatGlow && isPlaying && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-3 rounded-[30px] blur-[28px] transition-opacity duration-150"
+                        style={{
+                          background: rimGlowColor,
+                          opacity: 0.2 + beatBass * 0.34,
+                        }}
+                      />
+                    )}
                     <div
                       {...makeCoverHoldHandlers()}
                       title="Tahan gambar sampul untuk ganti tampilan pemutar"
-                      className={`relative h-[min(60vh,252px)] aspect-square rounded-[24px] overflow-hidden border transition-all duration-300 cursor-pointer ${
+                      className={`relative h-[min(56vh,252px)] aspect-square rounded-[26px] overflow-hidden border transition-all duration-300 cursor-pointer ${
                         holdingCover
                           ? 'scale-[0.96] ring-4 ring-white border-white shadow-[0_0_38px_rgba(255,255,255,0.4)]'
-                          : 'border-white/14 shadow-[0_26px_64px_rgba(0,0,0,0.62)]'
+                          : 'border-white/20'
                       }`}
-                      style={
-                        beatGlow && isPlaying
-                          ? {
-                              boxShadow: `0 22px 58px rgba(0,0,0,0.65), 0 0 ${18 + beatBass * 42}px ${rimGlowColor}66`,
-                            }
-                          : undefined
-                      }
+                      style={{
+                        boxShadow: `0 26px 64px rgba(0,0,0,0.62), 0 0 ${18 + beatBass * 36}px ${rimGlowColor}55`,
+                      }}
                     >
                       <img
                         src={track.cover}
@@ -1510,13 +1877,18 @@ export function NowPlaying({
                         </div>
                       )}
                     </div>
+                    {renderYtControls()}
                     {vizMode === 'bar' && (
                       <div className="flex items-end justify-center gap-[3px] h-4" aria-hidden="true">
                         {spectrumBars.map((val, i) => (
                           <span
                             key={i}
-                            className="w-[3px] rounded-full bg-white/80 transition-[height] duration-75"
-                            style={{ height: `${Math.max(3, Math.round(val * 16))}px` }}
+                            className="w-[3px] rounded-full transition-[height] duration-75"
+                            style={{
+                              height: `${Math.max(3, Math.round(val * 16))}px`,
+                              background: `linear-gradient(to top, ${rimGlowColor}, #ffffff)`,
+                              opacity: isPlaying ? 0.92 : 0.4,
+                            }}
                           />
                         ))}
                       </div>
@@ -1525,22 +1897,18 @@ export function NowPlaying({
                 )}
               </div>
 
-              {/* RIGHT: Controls Column */}
-              <div className="flex-1 min-w-0 max-w-[440px] space-y-4">
+              {/* RIGHT: Controls Column with Song-Matched Lyric Preview & Accents */}
+              <div className="flex-1 min-w-0 max-w-[460px] space-y-3 sm:space-y-3.5">
                 {/* Title/Artist + DJ FX + Heart + Floating 3-Icon Capsule */}
                 <div className="relative flex items-center justify-between gap-2.5">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="tap-press min-w-0 flex-1 text-left cursor-pointer group"
-                  >
-                    <h2 className="text-[22px] font-extrabold tracking-[-0.02em] text-white truncate leading-tight">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-[22px] sm:text-[24px] font-extrabold tracking-[-0.025em] text-white truncate leading-tight">
                       {track.title}
                     </h2>
-                    <p className="text-[14.5px] font-medium text-white/65 truncate mt-0.5">
+                    <p className="text-[13.5px] sm:text-[14.5px] font-medium text-white/68 truncate mt-0.5">
                       {track.artist}
                     </p>
-                  </button>
+                  </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -1548,23 +1916,22 @@ export function NowPlaying({
                       onClick={() => setDjOpen(true)}
                       aria-label="Buka Meja DJ FX & Vibe"
                       title="Meja DJ FX & Vibe"
-                      className="tap-press w-10 h-10 rounded-full bg-amber-400/18 backdrop-blur-xl border border-amber-300/35 flex items-center justify-center text-amber-300 cursor-pointer"
+                      className="tap-press w-9 h-9 rounded-full bg-amber-400/18 backdrop-blur-xl border border-amber-300/35 flex items-center justify-center text-amber-300 cursor-pointer"
                     >
-                      <Zap className="w-[17px] h-[17px]" />
+                      <Zap className="w-[16px] h-[16px]" />
                     </button>
 
                     <button
                       type="button"
                       onClick={onToggleLove}
                       aria-label={isLiked ? 'Hapus dari favorit' : 'Simpan ke favorit'}
-                      className={`tap-press w-10 h-10 rounded-full bg-white/[0.12] backdrop-blur-xl border border-white/14 flex items-center justify-center cursor-pointer ${
-                        isLiked ? 'text-[#1ed760]' : 'text-white/90'
-                      }`}
+                      className="tap-press w-9 h-9 rounded-full bg-white/[0.1] backdrop-blur-xl border border-white/14 flex items-center justify-center cursor-pointer"
+                      style={{ color: isLiked ? rimGlowColor : 'rgba(255,255,255,0.9)' }}
                     >
-                      <Heart className={`w-[18px] h-[18px] ${isLiked ? 'fill-[#1ed760]' : ''}`} />
+                      <Heart className={`w-[17px] h-[17px] ${isLiked ? 'fill-current' : ''}`} />
                     </button>
 
-                    <div className="flex items-center rounded-full bg-white/[0.1] backdrop-blur-xl border border-white/14 p-1 gap-0.5">
+                    <div className="flex items-center rounded-full bg-white/[0.1] backdrop-blur-xl border border-white/14 p-0.5 gap-0.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -1573,10 +1940,11 @@ export function NowPlaying({
                         }}
                         aria-label="Kunci Gitar"
                         className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
-                          chordMode ? 'bg-[#60a5fa] text-[#041322]' : 'text-white/90 hover:bg-white/10'
+                          chordMode ? 'text-[#041322]' : 'text-white/90 hover:bg-white/10'
                         }`}
+                        style={chordMode ? { background: rimGlowColor } : undefined}
                       >
-                        <Radio className="w-[16px] h-[16px]" />
+                        <Radio className="w-[15px] h-[15px]" />
                       </button>
                       <button
                         type="button"
@@ -1597,21 +1965,43 @@ export function NowPlaying({
                           moreOpen ? 'bg-white/22 text-white' : 'text-white/90 hover:bg-white/10'
                         }`}
                       >
-                        <MoreHorizontal className="w-[17px] h-[17px]" />
+                        <MoreHorizontal className="w-[16px] h-[16px]" />
                       </button>
                     </div>
                   </div>
                   {renderMorePopover('right-0 top-12')}
                 </div>
 
-                {/* Progress Scrubber with Ticks + Codec Pill */}
-                <div className="space-y-1.5">
+                {/* Live Synced Lyric Line Snippet matched to song */}
+                {currentLyric && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerTab('lyrics');
+                      setDrawerOpen(true);
+                    }}
+                    className="tap-press w-full text-left px-3 py-1.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 cursor-pointer transition-colors"
+                  >
+                    <p
+                      className="text-[12.5px] font-bold truncate"
+                      style={{ color: '#ffffff', textShadow: `0 0 12px ${rimGlowColor}99` }}
+                    >
+                      {currentLyric}
+                    </p>
+                    {nextLyric && (
+                      <p className="text-[11px] font-medium text-white/48 truncate">{nextLyric}</p>
+                    )}
+                  </button>
+                )}
+
+                {/* Song-Matched Progress Scrubber with Ticks */}
+                <div className="space-y-1">
                   <div className="relative h-5 flex items-center">
-                    <div className="relative w-full h-[5px] rounded-full bg-white/18 overflow-hidden">
+                    <div className="relative w-full h-[6px] rounded-full bg-white/18 overflow-hidden">
                       {sectionMarkers.map((mark, idx) => (
                         <span
                           key={idx}
-                          className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-white/30"
+                          className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-white/28"
                           style={{ left: `${mark * 100}%` }}
                         />
                       ))}
@@ -1624,13 +2014,19 @@ export function NowPlaying({
                           />
                         ))}
                       <div
-                        className="h-full bg-white rounded-full transition-[width] duration-75"
-                        style={{ width: `${pct}%` }}
+                        className="h-full rounded-full transition-[width] duration-75"
+                        style={{
+                          width: `${pct}%`,
+                          background: `linear-gradient(90deg, ${rimGlowColor}, #ffffff)`,
+                        }}
                       />
                     </div>
                     <span
-                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.65)] transition-[left] duration-75"
-                      style={{ left: `${pct}%` }}
+                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white transition-[left] duration-75"
+                      style={{
+                        left: `${pct}%`,
+                        boxShadow: `0 0 14px ${rimGlowColor}`,
+                      }}
                     />
                     <input
                       type="range"
@@ -1644,19 +2040,12 @@ export function NowPlaying({
                     />
                   </div>
                   <div className="flex items-center justify-between text-[11px] font-bold tabular-nums">
-                    <span className="text-white/80">{formatTime(currentTime)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setSuaraOpen(true)}
-                      className="tap-press px-2.5 py-0.5 rounded-full bg-white/12 border border-white/12 text-[10.5px] font-bold text-white/85 hover:text-white cursor-pointer"
-                    >
-                      {isFullResolving ? 'Memuat Full...' : codecBadge}
-                    </button>
-                    <span className="text-white/65">-{formatTime(remaining)}</span>
+                    <span className="text-white/82">{formatTime(currentTime)}</span>
+                    <span className="text-white/62">-{formatTime(remaining)}</span>
                   </div>
                 </div>
 
-                {/* 5-Icon Transport Row */}
+                {/* 5-Icon Transport Row with Prominent Luminous Play Button */}
                 <div className="flex items-center justify-between px-1">
                   <button
                     type="button"
@@ -1665,47 +2054,59 @@ export function NowPlaying({
                       setDrawerOpen(true);
                     }}
                     aria-label="Buka lirik"
-                    className="tap-press w-10 h-10 rounded-full flex items-center justify-center text-white/85 hover:text-white cursor-pointer"
+                    className="tap-press w-10 h-10 rounded-full flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
                   >
-                    <MessageSquareText className="w-[21px] h-[21px]" />
+                    <MessageSquareText className="w-[20px] h-[20px]" />
                   </button>
                   <button
                     type="button"
                     onClick={onPrev}
                     aria-label="Lagu sebelumnya"
-                    className="tap-press w-11 h-11 rounded-full flex items-center justify-center text-white cursor-pointer"
+                    className="tap-press w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10 cursor-pointer"
                   >
-                    <Rewind className="w-7 h-7 fill-current" />
+                    <Rewind className="w-6 h-6 fill-current" />
                   </button>
                   <button
                     type="button"
                     onClick={onTogglePlay}
                     aria-label={isPlaying ? 'Jeda' : 'Putar'}
-                    className="tap-press w-12 h-12 rounded-full flex items-center justify-center text-white cursor-pointer"
+                    className="tap-press w-14 h-14 rounded-full bg-white text-[#080a0e] flex items-center justify-center cursor-pointer transition-transform hover:scale-[1.04]"
+                    style={{
+                      boxShadow: `0 12px 30px ${rimGlowColor}66`,
+                    }}
                   >
                     {isPlaying ? (
-                      <Pause className="w-9 h-9 fill-current" />
+                      <Pause className="w-7 h-7 fill-current" />
                     ) : (
-                      <Play className="w-9 h-9 fill-current ml-0.5" />
+                      <Play className="w-7 h-7 fill-current ml-0.5" />
                     )}
                   </button>
                   <button
                     type="button"
                     onClick={onNext}
                     aria-label="Lagu berikutnya"
-                    className="tap-press w-11 h-11 rounded-full flex items-center justify-center text-white cursor-pointer"
+                    className="tap-press w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10 cursor-pointer"
                   >
-                    <FastForward className="w-7 h-7 fill-current" />
+                    <FastForward className="w-6 h-6 fill-current" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setSuaraOpen(true)}
                     aria-label="Buka pengaturan suara"
-                    className={`tap-press w-10 h-10 rounded-full flex items-center justify-center cursor-pointer ${
+                    className="tap-press w-10 h-10 rounded-full flex items-center justify-center cursor-pointer border"
+                    style={
                       settings.soundStyle !== 'asli'
-                        ? 'bg-[#1ed760]/20 text-[#1ed760] border border-[#1ed760]/40'
-                        : 'bg-white/90 text-[#111318]'
-                    }`}
+                        ? {
+                            background: `${rimGlowColor}26`,
+                            borderColor: `${rimGlowColor}66`,
+                            color: rimGlowColor,
+                          }
+                        : {
+                            background: 'rgba(255,255,255,0.12)',
+                            borderColor: 'rgba(255,255,255,0.16)',
+                            color: '#ffffff',
+                          }
+                    }
                   >
                     <SlidersHorizontal className="w-[18px] h-[18px]" />
                   </button>
@@ -1714,11 +2115,14 @@ export function NowPlaying({
                 {/* Live Volume Slider */}
                 <div className="flex items-center gap-2.5">
                   <Volume1 className="w-4 h-4 text-white/55 shrink-0" />
-                  <div className="relative flex-1 h-5 flex items-center">
+                  <div className="relative flex-1 h-4 flex items-center">
                     <div className="w-full h-[5px] rounded-full bg-white/18 overflow-hidden">
                       <div
-                        className="h-full bg-white/90 rounded-full"
-                        style={{ width: `${settings.volume}%` }}
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${settings.volume}%`,
+                          background: `linear-gradient(90deg, ${rimGlowColor}, rgba(255,255,255,0.92))`,
+                        }}
                       />
                     </div>
                     <input
@@ -1737,8 +2141,14 @@ export function NowPlaying({
               </div>
             </div>
 
-            {/* Full-Width Bottom "Setelah ini" Capsule */}
-            <div className="flex items-center gap-2.5 px-3 py-2 rounded-[20px] bg-white/[0.1] backdrop-blur-2xl border border-white/14 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] shrink-0">
+            {/* Full-Width Bottom "Setelah ini" Capsule with Song-Matched Border */}
+            <div
+              className="flex items-center gap-2.5 px-3 py-1.5 rounded-[20px] bg-white/[0.08] backdrop-blur-2xl border shrink-0"
+              style={{
+                borderColor: `${rimGlowColor}38`,
+                boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 8px 24px rgba(0,0,0,0.32)`,
+              }}
+            >
               <button
                 type="button"
                 onClick={() => {
@@ -1754,9 +2164,11 @@ export function NowPlaying({
                   className="w-8 h-8 rounded-[8px] object-cover shrink-0 border border-white/12"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[10.5px] font-medium text-white/55 leading-tight">Setelah ini</div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-white/50 leading-tight">
+                    Setelah ini
+                  </div>
                   <div className="text-[12.5px] font-bold text-white truncate leading-tight">
-                    {nextUpTrack ? nextUpTrack.title : 'Antrean kosong'}
+                    {nextUpTrack ? `${nextUpTrack.title} · ${nextUpTrack.artist}` : 'Antrean kosong'}
                   </div>
                 </div>
               </button>
@@ -1767,23 +2179,25 @@ export function NowPlaying({
                   onClick={onToggleShuffle}
                   aria-label="Acak urutan"
                   className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
-                    shuffle ? 'text-[#1ed760] bg-[#1ed760]/15' : 'text-white/80 hover:text-white'
+                    shuffle ? '' : 'text-white/75 hover:text-white'
                   }`}
+                  style={shuffle ? { color: rimGlowColor, background: `${rimGlowColor}24` } : undefined}
                 >
-                  <Shuffle className="w-[16px] h-[16px]" />
+                  <Shuffle className="w-[15px] h-[15px]" />
                 </button>
                 <button
                   type="button"
                   onClick={onCycleRepeat}
                   aria-label="Ulangi lagu"
                   className={`tap-press w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
-                    repeat !== 'off' ? 'text-[#1ed760] bg-[#1ed760]/15' : 'text-white/80 hover:text-white'
+                    repeat !== 'off' ? '' : 'text-white/75 hover:text-white'
                   }`}
+                  style={repeat !== 'off' ? { color: rimGlowColor, background: `${rimGlowColor}24` } : undefined}
                 >
                   {repeat === 'one' ? (
-                    <Repeat1 className="w-[16px] h-[16px]" />
+                    <Repeat1 className="w-[15px] h-[15px]" />
                   ) : (
-                    <Repeat className="w-[16px] h-[16px]" />
+                    <Repeat className="w-[15px] h-[15px]" />
                   )}
                 </button>
               </div>
@@ -1874,8 +2288,29 @@ export function NowPlaying({
               <div
                 {...makeCoverHoldHandlers()}
                 title="Tahan gambar sampul untuk ganti tampilan pemutar"
-                className="relative flex-1 flex flex-col justify-end pb-1 cursor-pointer select-none"
+                className={`relative flex-1 flex flex-col ${
+                  showYtVideo ? 'justify-between pt-2' : 'justify-end'
+                } pb-1 cursor-pointer select-none`}
               >
+                {isYtTrack && (
+                  showYtVideo ? (
+                    <div className="my-auto w-full flex flex-col items-center gap-2.5">
+                      <div
+                        className="relative w-full aspect-video rounded-[24px] overflow-hidden border border-white/[0.08]"
+                        style={{
+                          boxShadow: `0 22px 58px rgba(0,0,0,0.5), 0 0 56px ${rimGlowColor}38`,
+                        }}
+                      >
+                        {renderYtVideoIframe()}
+                      </div>
+                      {renderYtControls()}
+                    </div>
+                  ) : (
+                    <div className="flex justify-center mb-auto pt-1">
+                      {renderYtControls()}
+                    </div>
+                  )
+                )}
                 {floatingVibes.map((fv) => (
                   <span
                     key={fv.id}
@@ -1922,9 +2357,37 @@ export function NowPlaying({
                   </button>
                 )}
               </div>
+            ) : showYtVideo && (isVinyl || isKaset) ? (
+              <div className="flex flex-col items-center justify-center gap-3 my-auto w-full select-none">
+                <div
+                  className="relative w-full aspect-video rounded-[24px] overflow-hidden border border-white/[0.08]"
+                  style={{
+                    boxShadow: `0 24px 60px rgba(0,0,0,0.52), 0 0 56px ${rimGlowColor}3a`,
+                  }}
+                >
+                  {renderYtVideoIframe()}
+                </div>
+                {renderYtControls()}
+                {settings.coverWordMode !== 'sembunyi' && currentLyric && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerTab('lyrics');
+                      setDrawerOpen(true);
+                    }}
+                    className="tap-press max-w-[300px] text-center space-y-0.5 cursor-pointer"
+                  >
+                    <div className="text-[13px] font-bold text-white/90 truncate">{currentLyric}</div>
+                    {settings.coverWordMode === 'dua' && nextLyric && (
+                      <div className="text-[11.5px] font-medium text-white/50 truncate">{nextLyric}</div>
+                    )}
+                  </button>
+                )}
+              </div>
             ) : isVinyl ? (
               /* Estetik Fitur 2: Piringan Vinyl Berputar + Jarum Gramofon */
               <div className="flex flex-col items-center justify-center gap-3 my-auto select-none">
+                {renderYtControls()}
                 <div className="relative w-[274px] h-[274px] flex items-center justify-center">
                   <div
                     aria-hidden="true"
@@ -1991,6 +2454,7 @@ export function NowPlaying({
             ) : isKaset ? (
               /* Estetik Fitur 3: Pemutar Kaset Retro Analog */
               <div className="flex flex-col items-center justify-center gap-4 my-auto w-full px-1 select-none">
+                {renderYtControls()}
                 <div className="relative w-full max-w-[326px]">
                   <div
                     aria-hidden="true"
@@ -2014,7 +2478,7 @@ export function NowPlaying({
                   >
                     <div className="flex items-center justify-between px-1 text-[9px] font-black tracking-[0.16em] text-white/40 uppercase">
                       <span>⊕ SIDE A</span>
-                      <span>AUVALYS HI-BIAS C90</span>
+                      <span>ZYNOVA HI-BIAS C90</span>
                       <span>90 MIN ⊕</span>
                     </div>
 
@@ -2101,15 +2565,23 @@ export function NowPlaying({
                   boxShadow: `0 24px 66px rgba(0,0,0,0.58), 0 0 ${isPlaying ? 38 : 16}px ${rimGlowColor}33, inset 0 1px 0 rgba(255,255,255,0.2)`,
                 }}
               >
-                <div className="relative w-full aspect-square rounded-[22px] overflow-hidden border border-white/12 bg-black/20">
-                  <img
-                    src={track.cover}
-                    alt={track.title}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover pointer-events-none ${
-                      isPlaying && settings.pMovingCover ? 'cover-breath' : ''
-                    }`}
-                  />
+                <div
+                  className={`relative w-full ${
+                    showYtVideo ? 'aspect-video rounded-[20px]' : 'aspect-square rounded-[22px]'
+                  } overflow-hidden border ${showYtVideo ? 'border-white/[0.08]' : 'border-white/12'} bg-black/20`}
+                >
+                  {showYtVideo ? (
+                    renderYtVideoIframe()
+                  ) : (
+                    <img
+                      src={track.cover}
+                      alt={track.title}
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full object-cover pointer-events-none ${
+                        isPlaying && settings.pMovingCover ? 'cover-breath' : ''
+                      }`}
+                    />
+                  )}
                   {holdingCover && (
                     <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
                       <span className="px-3 py-1.5 rounded-full bg-white text-[#111318] text-xs font-extrabold">
@@ -2118,6 +2590,7 @@ export function NowPlaying({
                     </div>
                   )}
                 </div>
+                {renderYtControls()}
                 {settings.coverWordMode !== 'sembunyi' && currentLyric && (
                   <button
                     type="button"
@@ -2141,21 +2614,33 @@ export function NowPlaying({
                 <div
                   {...makeCoverHoldHandlers()}
                   title="Tahan gambar sampul untuk ganti tampilan pemutar"
-                  className={`relative w-full max-w-[290px] aspect-square rounded-[24px] overflow-hidden border bg-white/5 transition-all duration-300 cursor-pointer ${
-                    holdingCover ? 'scale-[0.96] ring-4 ring-white border-white' : 'border-white/15'
+                  className={`relative w-full ${
+                    showYtVideo ? 'max-w-[356px] aspect-video' : 'max-w-[290px] aspect-square'
+                  } rounded-[24px] overflow-hidden border bg-white/5 transition-all duration-300 cursor-pointer ${
+                    holdingCover
+                      ? 'scale-[0.96] ring-4 ring-white border-white'
+                      : showYtVideo
+                      ? 'border-white/[0.08]'
+                      : 'border-white/15'
                   }`}
                   style={{
-                    boxShadow: `0 26px 64px rgba(0,0,0,0.68), 0 0 ${isPlaying ? 42 : 14}px ${rimGlowColor}38`,
+                    boxShadow: showYtVideo
+                      ? `0 24px 62px rgba(0,0,0,0.52), 0 0 ${isPlaying ? 58 : 26}px ${rimGlowColor}3d`
+                      : `0 26px 64px rgba(0,0,0,0.68), 0 0 ${isPlaying ? 42 : 14}px ${rimGlowColor}38`,
                   }}
                 >
-                  <img
-                    src={track.cover}
-                    alt={track.title}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover pointer-events-none ${
-                      isPlaying && settings.pMovingCover ? 'cover-breath' : ''
-                    }`}
-                  />
+                  {showYtVideo ? (
+                    renderYtVideoIframe()
+                  ) : (
+                    <img
+                      src={track.cover}
+                      alt={track.title}
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full object-cover pointer-events-none ${
+                        isPlaying && settings.pMovingCover ? 'cover-breath' : ''
+                      }`}
+                    />
+                  )}
                   {holdingCover && (
                     <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
                       <span className="px-3 py-1.5 rounded-full bg-white text-[#111318] text-xs font-extrabold">
@@ -2164,6 +2649,7 @@ export function NowPlaying({
                     </div>
                   )}
                 </div>
+                {renderYtControls()}
                 {settings.coverWordMode !== 'sembunyi' && currentLyric && (
                   <button
                     type="button"
@@ -3073,6 +3559,25 @@ export function NowPlaying({
           </div>
         </div>
       )}
+
+      <CarModeOverlay
+        open={carModeOpen}
+        track={track}
+        isPlaying={isPlaying}
+        liked={isLiked}
+        shuffle={shuffle}
+        repeat={repeat}
+        currentTime={currentTime}
+        accentColor={rimGlowColor}
+        onClose={() => setCarModeOpen(false)}
+        onTogglePlay={onTogglePlay}
+        onPrev={onPrev}
+        onNext={onNext}
+        onToggleLike={onToggleLove}
+        onToggleShuffle={onToggleShuffle}
+        onCycleRepeat={onCycleRepeat}
+        onSeek={onSeek}
+      />
     </section>
   );
 }
