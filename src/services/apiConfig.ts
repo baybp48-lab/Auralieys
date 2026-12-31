@@ -1,5 +1,5 @@
 export const DEFAULT_NATIVE_API_BASE =
-  'https://ais-pre-i3fk3nhowpftwmyy4sk7y2-409187286390.asia-east1.run.app';
+  'https://auralieys-studio.ai.studio';
 const API_BASE_STORAGE_KEY = 'zynova_api_base_url';
 const DEAD_HOSTS = ['zynova-studio.ai.studio', 'auvalys-studio.ai.studio'];
 
@@ -28,6 +28,18 @@ function isLocalNativeOrigin(): boolean {
 export function getApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     try {
+      const { hostname, protocol } = window.location;
+      if (
+        hostname &&
+        !hostname.includes('localhost') &&
+        hostname !== '127.0.0.1' &&
+        protocol !== 'capacitor:' &&
+        protocol !== 'ionic:' &&
+        protocol !== 'file:'
+      ) {
+        return '';
+      }
+
       const saved = window.localStorage.getItem(API_BASE_STORAGE_KEY);
       if (saved && isDeadHost(saved)) {
         window.localStorage.removeItem(API_BASE_STORAGE_KEY);
