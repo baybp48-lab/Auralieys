@@ -1,4 +1,5 @@
-export const DEFAULT_NATIVE_API_BASE =
+export const DEFAULT_NATIVE_API_BASE = 'https://zynova-music.ai.studio';
+export const FALLBACK_NATIVE_API_BASE =
   'https://ais-pre-i3fk3nhowpftwmyy4sk7y2-409187286390.asia-east1.run.app';
 const API_BASE_STORAGE_KEY = 'zynova_api_base_url';
 const DEAD_HOSTS = ['zynova-studio.ai.studio', 'auvalys-studio.ai.studio'];
@@ -12,10 +13,14 @@ function isDeadHost(url: string): boolean {
   return DEAD_HOSTS.some((h) => lower.includes(h));
 }
 
-function isLocalNativeOrigin(): boolean {
+export function isNativeCapacitorRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const { protocol, hostname, port } = window.location;
   if (protocol === 'capacitor:' || protocol === 'ionic:' || protocol === 'file:') {
+    return true;
+  }
+  const win = window as Window & { Capacitor?: { isNativePlatform?: () => boolean } };
+  if (win.Capacitor?.isNativePlatform?.()) {
     return true;
   }
   // Capacitor Android serves bundled assets from https://localhost (no port)
@@ -59,7 +64,7 @@ export function getApiBaseUrl(): string {
     return normalizeBase(envBase);
   }
 
-  if (isLocalNativeOrigin() && DEFAULT_NATIVE_API_BASE) {
+  if (isNativeCapacitorRuntime() && DEFAULT_NATIVE_API_BASE) {
     return DEFAULT_NATIVE_API_BASE;
   }
 
@@ -92,6 +97,16 @@ export function resolveStreamUrl(streamUrl: string): string {
   if (streamUrl.startsWith('/api/')) {
     return apiUrl(streamUrl);
   }
+  if (/^https?:\/\//i.test(streamUrl)) {
+    try {
+      const parsed = new URL(streamUrl);
+      if (isDeadHost(parsed.hostname) && parsed.pathname.startsWith('/api/')) {
+        return apiUrl(`${parsed.pathname}${parsed.search}`);
+      }
+    } catch {
+      // keep raw URL
+    }
+  }
   return streamUrl;
 }
 
@@ -101,7 +116,8 @@ export function isPreviewAudioUrl(url?: string): boolean {
   return (
     lower.includes('audio-ssl.itunes.apple.com') ||
     lower.includes('/audiopreview') ||
-    lower.includes('p.scdn.co/mp3-preview')
+    lower.includes('p.scdn.co/mp3-preview') ||
+    lower.includes('cdns-preview-')
   );
 }
 
@@ -113,7 +129,8 @@ export function isFullAudioUrl(url?: string): boolean {
     url.includes('/api/full-audio/prog/') ||
     url.includes('/api/full-audio/audius/') ||
     url.includes('/api/full-audio/hls/') ||
-    url.includes('/api/full-audio/soundfreely/')
+    url.includes('/api/full-audio/soundfreely/') ||
+    (url.includes('audius') && url.includes('/stream'))
   );
 }
 

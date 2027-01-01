@@ -19,6 +19,7 @@ import {
   Heart,
   Clock,
   Wand2,
+  Sparkles,
   ChevronRight,
   ListMusic,
   X,
@@ -40,6 +41,7 @@ interface LibraryTabProps {
   onOpenSpotifyImport: () => void;
   onOpenAudioFileImport: () => void;
   onOpenSongStudio: () => void;
+  onOpenAiPlaylist?: () => void;
   onOpenPlaylist: (playlistId: string) => void;
   onOpenPlaylistMenu: (playlistId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
@@ -80,6 +82,7 @@ export function LibraryTab({
   onOpenSpotifyImport,
   onOpenAudioFileImport,
   onOpenSongStudio,
+  onOpenAiPlaylist,
   onOpenPlaylist,
   onOpenPlaylistMenu,
   onDeletePlaylist,
@@ -415,14 +418,26 @@ export function LibraryTab({
                       Koleksi Pintar
                     </h2>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onOpenSongStudio}
-                    className="tap-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#1ed760]/20 to-teal-400/15 border border-[#1ed760]/40 text-[11px] font-bold text-[#1ed760] shadow-[0_4px_14px_rgba(30,215,96,0.18)] cursor-pointer"
-                  >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    <span>Bikin Lagu AI</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {onOpenAiPlaylist && (
+                      <button
+                        type="button"
+                        onClick={onOpenAiPlaylist}
+                        className="tap-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#38bdf8]/20 to-[#1ed760]/15 border border-[#38bdf8]/40 text-[11px] font-bold text-[#7dd3fc] cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Playlist AI</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onOpenSongStudio}
+                      className="tap-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#1ed760]/20 to-teal-400/15 border border-[#1ed760]/40 text-[11px] font-bold text-[#1ed760] shadow-[0_4px_14px_rgba(30,215,96,0.18)] cursor-pointer"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>Lagu AI</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   {smartCards.map(({ id, title, sub, cardStyle, glowCls, iconCls, subCls, Icon }) => (

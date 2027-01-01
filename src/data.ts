@@ -268,6 +268,59 @@ export const SOUND_STYLES: SoundStylePreset[] = [
   },
 ];
 
+export interface AudioQualityInfo {
+  id: 'Hemat' | 'Seimbang' | 'Jernih' | 'Hi-Fi';
+  label: string;
+  shortLabel: string;
+  bitrateLabel: string;
+  desc: string;
+}
+
+export const AUDIO_QUALITY_META: Record<
+  'Hemat' | 'Seimbang' | 'Jernih' | 'Hi-Fi',
+  AudioQualityInfo
+> = {
+  Hemat: {
+    id: 'Hemat',
+    label: 'Low / Hemat Kuota',
+    shortLabel: 'Low',
+    bitrateLabel: '96 kbps',
+    desc: 'Hemat data & lancar di jaringan lambat',
+  },
+  Seimbang: {
+    id: 'Seimbang',
+    label: 'Normal',
+    shortLabel: 'Normal',
+    bitrateLabel: '160 kbps',
+    desc: 'Kualitas seimbang untuk pemakaian harian',
+  },
+  Jernih: {
+    id: 'Jernih',
+    label: 'High',
+    shortLabel: 'High',
+    bitrateLabel: '320 kbps',
+    desc: 'Detail tinggi & vokal tajam maksimal',
+  },
+  'Hi-Fi': {
+    id: 'Hi-Fi',
+    label: 'Lossless / Hi-Res',
+    shortLabel: 'Lossless',
+    bitrateLabel: 'Lossless / Hi-Res',
+    desc: 'Khusus file lokal FLAC/WAV; streaming tetap adaptif HD',
+  },
+};
+
+export function isTrackLosslessSource(track?: { audioUrl?: string; title?: string; isCustom?: boolean; isAiGenerated?: boolean } | null): boolean {
+  if (!track) return false;
+  const u = (track.audioUrl || '').toLowerCase();
+  const title = (track.title || '').toLowerCase();
+  if (track.isAiGenerated) return true; // WAV generated client-side
+  if (u.startsWith('blob:') && (/\.(flac|wav|alac|aiff)/i.test(title) || /\.(flac|wav)/i.test(u))) {
+    return true;
+  }
+  return /\.(flac|wav|alac|aiff)(\?|#|$)/i.test(u);
+}
+
 export const DEFAULT_SETTINGS: StudioSettings = {
   bass: 0,
   treble: 0,
@@ -296,6 +349,9 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   pbQuality: 'Jernih',
   pbCustom: 'Kustom',
   pbCrossfade: '3 detik',
+  autoMixEnabled: false,
+  autoMixCrossfadeSec: 4,
+  autoMixBassDip: true,
   pbGapless: true,
   pbQueueBehavior: 'Pindahkan',
   pbShuffleMode: 'Acak pintar',

@@ -148,6 +148,9 @@ export interface StudioSettings extends AudioFxSettings {
   pbQuality: 'Hemat' | 'Seimbang' | 'Jernih' | 'Hi-Fi';
   pbCustom: string;
   pbCrossfade: string;
+  autoMixEnabled?: boolean;
+  autoMixCrossfadeSec?: number;
+  autoMixBassDip?: boolean;
   pbGapless: boolean;
   pbQueueBehavior: string;
   pbShuffleMode: string;

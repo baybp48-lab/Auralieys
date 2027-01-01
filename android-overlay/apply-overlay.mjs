@@ -32,16 +32,29 @@ if (fs.existsSync(mainActivityPath)) {
         'import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;'
       );
     }
-    java = java.replace(
-      /public class MainActivity extends BridgeActivity\s*\{\s*\}/,
-      `public class MainActivity extends BridgeActivity {
+    if (/public class MainActivity extends BridgeActivity\s*\{\s*\}/.test(java)) {
+      java = java.replace(
+        /public class MainActivity extends BridgeActivity\s*\{\s*\}/,
+        `public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(DynamicIslandPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }`
-    );
+      );
+    } else if (/public class MainActivity extends BridgeActivity\s*\{/.test(java)) {
+      java = java.replace(
+        /public class MainActivity extends BridgeActivity\s*\{/,
+        `public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(DynamicIslandPlugin.class);
+        super.onCreate(savedInstanceState);
+    }`
+      );
+      java = java.replace(/\s*\}\s*$/, '\n}');
+    }
     fs.writeFileSync(mainActivityPath, java, 'utf8');
     console.log('Patched MainActivity.java with registerPlugin(DynamicIslandPlugin.class)');
   }
@@ -51,6 +64,7 @@ if (fs.existsSync(mainActivityPath)) {
 if (fs.existsSync(manifestPath)) {
   let xml = fs.readFileSync(manifestPath, 'utf8');
   const perms = [
+    '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',

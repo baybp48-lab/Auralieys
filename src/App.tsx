@@ -21,6 +21,7 @@ import {
   X,
   Download,
   ListEnd,
+  Sparkles,
 } from 'lucide-react';
 import { type User as FirebaseUser, onAuthStateChanged } from 'firebase/auth';
 import { audioEngine } from './audioEngine';
@@ -39,6 +40,9 @@ import { StringLights, WaveformDots } from './components/SharedUI';
 import { OfflineIndicator } from './components/PwaInstallKit';
 import { ZynovaIntroSplash } from './components/ZynovaIntroSplash';
 
+const AiPlaylistModal = lazy(() =>
+  import('./components/AiPlaylistModal').then((m) => ({ default: m.AiPlaylistModal }))
+);
 const AiSongStudioModal = lazy(() =>
   import('./components/AiSongStudioModal').then((m) => ({ default: m.AiSongStudioModal }))
 );
@@ -107,6 +111,7 @@ import {
   extractZynovaShareRef,
   resolveZynovaShareRef,
 } from './services/playlistShare';
+import { type DjExportFormat, exportPlaylistForDj } from './services/djExport';
 import { isFullAudioUrl, isPreviewAudioUrl, isSameOriginStreamUrl, normalizeFullStreamUrl } from './services/apiConfig';
 import {
   clearLibraryOverflow,
@@ -116,10 +121,15 @@ import {
   saveLibraryTracksOverflow,
 } from './services/libraryStore';
 import {
+  checkOverlayPermission,
+  isNativeOverlaySupported,
+  requestOverlayPermission,
   subscribeNativeDynamicIslandActions,
+  subscribeNativeOverlayPermissionChange,
   syncNativeDynamicIsland,
   updateFloatingPipState,
 } from './services/dynamicIslandBridge';
+import { logAudioDiagnostic } from './services/audioDiagnostics';
 import {
   downloadTrackOffline,
   exportOfflineTrackToDevice,
@@ -147,6 +157,7 @@ type SheetState =
   | { type: 'trackMenu'; trackId: string }
   | { type: 'addToPlaylist'; trackId: string }
   | { type: 'playlistMenu'; playlistId: string }
+  | { type: 'djExport'; playlistId: string }
   | { type: 'renamePlaylist'; playlistId: string }
   | { type: 'editLyrics'; trackId: string }
   | { type: 'libPlus' }
@@ -313,11 +324,14 @@ export default function App() {
   );
   const [aiOpen, setAiOpen] = useState(false);
   const [songStudioOpen, setSongStudioOpen] = useState(false);
+  const [aiPlaylistOpen, setAiPlaylistOpen] = useState(false);
   const [standbyOpen, setStandbyOpen] = useState(false);
   const [suaraSheetGlobalOpen, setSuaraSheetGlobalOpen] = useState(false);
   const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [overlayPermissionMissing, setOverlayPermissionMissing] = useState(false);
+  const [overlayPromptDismissed, setOverlayPromptDismissed] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoLyricAttemptedRef = useRef<Set<string>>(new Set());
@@ -704,6 +718,14 @@ export default function App() {
   useEffect(() => {
     audioEngine.setCrossfade(settings.pbCrossfade);
   }, [settings.pbCrossfade]);
+
+  useEffect(() => {
+    audioEngine.setAutoMixOptions({
+      enabled: Boolean(settings.autoMixEnabled),
+      crossfadeSec: settings.autoMixCrossfadeSec ?? 4,
+      bassDip: settings.autoMixBassDip ?? true,
+    });
+  }, [settings.autoMixEnabled, settings.autoMixCrossfadeSec, settings.autoMixBassDip]);
 
   useEffect(() => {
     audioEngine.setGapless(settings.pbGapless ?? true);
@@ -1132,6 +1154,14 @@ export default function App() {
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
           } else {
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
+            if (isPreviewAudioUrl(normalizedTarget.audioUrl)) {
+              logAudioDiagnostic({
+                trackTitle: normalizedTarget.title,
+                stage: 'fallback-preview',
+                url: normalizedTarget.audioUrl,
+                detail: 'Stream penuh belum tersedia — tetap memutar preview 30 detik',
+              });
+            }
             if (!normalizedTarget.audioUrl) {
               audioEngine.start(normalizedTarget, resetPosition, seekSec);
             }
@@ -1564,6 +1594,12 @@ export default function App() {
                 failedSet!.add('__full_exhausted__');
                 const pv = tr.previewUrl;
                 if (pv && pv !== failedUrl && !failedSet!.has(pv)) {
+                  logAudioDiagnostic({
+                    trackTitle: tr.title,
+                    stage: 'fallback-preview',
+                    url: pv,
+                    detail: 'Stream penuh gagal diputar — fallback ke URL preview 30 detik',
+                  });
                   audioEngine.start({ ...tr, audioUrl: pv, fullResolved: false, isPreviewOnly: true }, true, 0);
                   showToast('Stream penuh sibuk — memutar versi cadangan');
                 } else {
@@ -1577,6 +1613,12 @@ export default function App() {
             // 2. Fallback to preview only if all full-audio candidates genuinely failed
             const preview = tr.previewUrl;
             if (preview && preview !== failedUrl && !failedSet!.has(preview)) {
+              logAudioDiagnostic({
+                trackTitle: tr.title,
+                stage: 'fallback-preview',
+                url: preview,
+                detail: 'Semua kandidat stream penuh habis — fallback ke URL preview 30 detik',
+              });
               const fallbackTrack: Track = {
                 ...tr,
                 audioUrl: preview,
@@ -2194,6 +2236,50 @@ export default function App() {
     [showToast]
   );
 
+  const handleSaveAiPlaylist = useCallback(
+    ({
+      name,
+      subtitle,
+      tracks: curated,
+      playNow,
+    }: {
+      name: string;
+      subtitle: string;
+      tracks: Track[];
+      playNow: boolean;
+    }) => {
+      if (!curated.length) return;
+      setTracks((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const additions = curated.filter((t) => !seen.has(t.id));
+        return additions.length ? [...additions, ...prev] : prev;
+      });
+      const trackIds = curated.map((t) => t.id);
+      const newId = `pl-ai-${Date.now()}`;
+      setPlaylists((prev) => [
+        {
+          id: newId,
+          name,
+          subtitle,
+          author: 'Zynova AI',
+          cover: curated[0]?.cover,
+          countDisplay: trackIds.length,
+          pinned: false,
+          trackIds,
+        },
+        ...prev,
+      ]);
+      setSelectedPlaylistId(newId);
+      showToast(`Playlist "${name}" (${trackIds.length} lagu) tersimpan!`);
+      if (playNow && curated[0]) {
+        playShelfTrack(curated[0], curated, name);
+      } else {
+        setSubPage('playlist');
+      }
+    },
+    [playShelfTrack, showToast]
+  );
+
   const handlePlayGeneratedAiTrack = useCallback(
     (track: Track) => {
       setTracks((prev) => (prev.some((t) => t.id === track.id) ? prev : [track, ...prev]));
@@ -2497,29 +2583,76 @@ export default function App() {
     };
   }, [isPlaying, pauseTrack, showToast]);
 
-  // Real lock-screen / headset Media Session controls + keyboard shortcuts
+  // Real lock-screen / headset / Android system output MediaSession controls
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !currentTrack) return;
     try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const rawCover = currentTrack.cover || '';
+      const isValidRasterCover =
+        Boolean(rawCover) && !rawCover.startsWith('data:image/svg+xml');
+      const artwork: MediaImage[] = isValidRasterCover
+        ? [
+            {
+              src: rawCover,
+              sizes: '512x512',
+              type: rawCover.includes('.png') || rawCover.startsWith('data:image/png')
+                ? 'image/png'
+                : rawCover.includes('.webp') || rawCover.startsWith('data:image/webp')
+                ? 'image/webp'
+                : 'image/jpeg',
+            },
+          ]
+        : origin
+        ? [
+            { src: `${origin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png' },
+            { src: `${origin}/pwa-192x192.png`, sizes: '192x192', type: 'image/png' },
+          ]
+        : [];
+
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
-        artist: currentTrack.artist,
+        artist: currentTrack.artist || 'Zynova',
         album: 'Zynova',
-        artwork: currentTrack.cover ? [{ src: currentTrack.cover, sizes: '512x512', type: 'image/jpeg' }] : [],
+        artwork,
       });
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-      navigator.mediaSession.setActionHandler('play', () => {
-        if (!isPlaying) togglePlay();
-      });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        if (isPlaying) pauseTrack();
-      });
-      navigator.mediaSession.setActionHandler('previoustrack', prevTrack);
-      navigator.mediaSession.setActionHandler('nexttrack', nextTrack);
-      navigator.mediaSession.setActionHandler('seekto', (details) => {
-        if (typeof details.seekTime === 'number' && isFinite(details.seekTime)) {
-          audioEngine.seekHtmlAudio(details.seekTime);
-          setCurrentTime(details.seekTime);
+
+      const handlers: Array<[MediaSessionAction, MediaSessionActionHandler | null]> = [
+        ['play', () => { if (!isPlaying) togglePlay(); }],
+        ['pause', () => { if (isPlaying) pauseTrack(); }],
+        ['stop', () => { pauseTrack(); }],
+        ['previoustrack', prevTrack],
+        ['nexttrack', nextTrack],
+        [
+          'seekto',
+          (details) => {
+            if (typeof details.seekTime === 'number' && isFinite(details.seekTime)) {
+              audioEngine.seekHtmlAudio(details.seekTime);
+              setCurrentTime(details.seekTime);
+            }
+          },
+        ],
+        [
+          'seekbackward',
+          (details) => {
+            const target = audioEngine.seekRelative(-(details.seekOffset || 10));
+            if (target !== null) setCurrentTime(target);
+          },
+        ],
+        [
+          'seekforward',
+          (details) => {
+            const target = audioEngine.seekRelative(details.seekOffset || 10);
+            if (target !== null) setCurrentTime(target);
+          },
+        ],
+      ];
+      handlers.forEach(([action, cb]) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, cb);
+        } catch {
+          // ignore unsupported action
         }
       });
     } catch {
@@ -2527,7 +2660,7 @@ export default function App() {
     }
   }, [currentTrack, isPlaying, togglePlay, pauseTrack, prevTrack, nextTrack]);
 
-  // Keep system MediaSession progress bar + Android native Dynamic Island overlay + PiP synced
+  // Keep system MediaSession progress bar + PiP synced
   useEffect(() => {
     const dur = Math.max(1, currentTrack?.duration || 180);
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator && currentTrack) {
@@ -2556,24 +2689,87 @@ export default function App() {
     });
   }, [currentTrack, isPlaying, currentTime, settings.pbSpeed, settings.diCapsuleText]);
 
+  // Sync Android native MediaSession / MediaStyle notification & outside-app Dynamic Island overlay
   useEffect(() => {
-    syncNativeDynamicIsland({
-      enabled: settings.diEnabled,
-      track: currentTrack,
-      isPlaying,
-      capsuleText: settings.diCapsuleText,
-      size: settings.diSize,
-      style: settings.diStyle,
+    let cancelled = false;
+    const sync = async () => {
+      const res = await syncNativeDynamicIsland({
+        enabled: settings.diEnabled,
+        track: currentTrack,
+        isPlaying,
+        capsuleText: settings.diCapsuleText,
+        size: settings.diSize,
+        style: settings.diStyle,
+        positionSec: currentTimeRef.current,
+        playbackRate: settings.pbSpeed || 1,
+      });
+      if (!cancelled && res && typeof res.overlayGranted === 'boolean') {
+        setOverlayPermissionMissing(!res.overlayGranted);
+      }
+    };
+    void sync();
+
+    const posTimer =
+      isPlaying && currentTrack && isNativeOverlaySupported()
+        ? window.setInterval(() => {
+            void sync();
+          }, 5000)
+        : null;
+
+    return () => {
+      cancelled = true;
+      if (posTimer !== null) window.clearInterval(posTimer);
+    };
+  }, [
+    settings.diEnabled,
+    currentTrack,
+    isPlaying,
+    settings.diCapsuleText,
+    settings.diSize,
+    settings.diStyle,
+    settings.pbSpeed,
+  ]);
+
+  useEffect(() => {
+    if (!isNativeOverlaySupported()) return;
+    checkOverlayPermission()
+      .then((granted) => setOverlayPermissionMissing(!granted))
+      .catch(() => {});
+    const unsubPerm = subscribeNativeOverlayPermissionChange((granted) => {
+      setOverlayPermissionMissing(!granted);
+      if (granted) setOverlayPromptDismissed(false);
     });
-  }, [settings.diEnabled, currentTrack, isPlaying, settings.diCapsuleText, settings.diSize, settings.diStyle]);
+    const onFocus = () => {
+      checkOverlayPermission()
+        .then((granted) => setOverlayPermissionMissing(!granted))
+        .catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      unsubPerm();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeNativeDynamicIslandActions((action) => {
       if (action === 'toggle') togglePlay();
-      else if (action === 'prev') prevTrack();
+      else if (action === 'play') {
+        if (!isPlayingRef.current) togglePlay();
+      } else if (action === 'pause') {
+        if (isPlayingRef.current) pauseTrack();
+      } else if (action === 'prev') prevTrack();
       else if (action === 'next') nextTrack();
+      else if (action.startsWith('seek:')) {
+        const ms = Number(action.slice(5));
+        if (isFinite(ms) && ms >= 0) {
+          const sec = ms / 1000;
+          audioEngine.seekHtmlAudio(sec);
+          setCurrentTime(sec);
+        }
+      }
     });
-  }, [togglePlay, prevTrack, nextTrack]);
+  }, [togglePlay, pauseTrack, prevTrack, nextTrack]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3660,6 +3856,7 @@ export default function App() {
                 onOpenSpotifyImport={() => setSheet({ type: 'importLink' })}
                 onOpenAudioFileImport={() => fileInputRef.current?.click()}
                 onOpenSongStudio={() => setSongStudioOpen(true)}
+                onOpenAiPlaylist={() => setAiPlaylistOpen(true)}
                 onOpenPlaylist={(playlistId) => {
                   setSelectedPlaylistId(playlistId);
                   setSubPage('playlist');
@@ -3871,6 +4068,7 @@ export default function App() {
           onOpenAi={() => setAiOpen(true)}
           onOpenSongStudio={() => setSongStudioOpen(true)}
           onSaveSmartPlaylist={handleSaveSmartPlaylist}
+          onOpenDjExport={(playlistId) => setSheet({ type: 'djExport', playlistId })}
           authUser={authUser}
           authLoading={authLoading}
           cloudSyncing={cloudSyncing}
@@ -4529,6 +4727,13 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setSheet({ type: 'djExport', playlistId: pl.id })}
+                      className="tap-press w-full text-left px-3 py-3 rounded-xl text-sm font-semibold text-[#38bdf8] hover:bg-[#38bdf8]/10 cursor-pointer"
+                    >
+                      Export untuk Software DJ (.m3u / .json / .csv)
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         setSheet(null);
                         handleSharePlaylist(pl);
@@ -4570,6 +4775,98 @@ export default function App() {
                     >
                       Hapus playlist
                     </button>
+                  </div>
+                );
+              })()}
+
+              {sheet.type === 'djExport' && (() => {
+                const pl = playlists.find((p) => p.id === sheet.playlistId);
+                if (!pl) return null;
+                const plTracks = pl.trackIds
+                  .map((id) => allKnownTracks.find((t) => t.id === id))
+                  .filter((t): t is Track => Boolean(t));
+                const formats: Array<{
+                  fmt: DjExportFormat;
+                  title: string;
+                  desc: string;
+                  badge: string;
+                }> = [
+                  {
+                    fmt: 'm3u8',
+                    title: 'Extended Playlist (.m3u8)',
+                    desc: 'UTF-8 universal untuk Rekordbox, Serato, VirtualDJ & Mixxx',
+                    badge: 'Rekomen',
+                  },
+                  {
+                    fmt: 'm3u',
+                    title: 'Standard Playlist (.m3u)',
+                    desc: 'Format klasik lintas software DJ & pemutar desktop',
+                    badge: 'Klasik',
+                  },
+                  {
+                    fmt: 'json',
+                    title: 'DJ Metadata Lengkap (.json)',
+                    desc: 'Judul, artis, durasi, BPM, Key & URL stream terstruktur',
+                    badge: 'Metadata',
+                  },
+                  {
+                    fmt: 'csv',
+                    title: 'Spreadsheet DJ Set (.csv)',
+                    desc: 'Bisa dibuka di Excel / Google Sheets & tool DJ cue list',
+                    badge: 'Tabel',
+                  },
+                ];
+                return (
+                  <div className="space-y-2.5">
+                    <div>
+                      <h3 className="text-base font-extrabold text-[var(--text-primary)]">
+                        Export untuk Software DJ
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                        {pl.name} · {plTracks.length} lagu (BPM &amp; Key otomatis disertakan jika tersedia)
+                      </p>
+                    </div>
+                    {plTracks.length === 0 ? (
+                      <div className="px-3 py-4 rounded-xl bg-[var(--bg-card)] text-xs text-[var(--text-secondary)] text-center">
+                        Playlist ini masih kosong. Tambahkan lagu terlebih dahulu sebelum export.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {formats.map((item) => (
+                          <button
+                            key={item.fmt}
+                            type="button"
+                            onClick={() => {
+                              void exportPlaylistForDj(pl, plTracks, item.fmt)
+                                .then((res) => {
+                                  setSheet(null);
+                                  showToast(
+                                    res.method === 'clipboard'
+                                      ? `Disalin ke clipboard (${res.filename})`
+                                      : `Berhasil export ${res.filename}`
+                                  );
+                                })
+                                .catch(() => {
+                                  showToast('Gagal mengekspor playlist DJ');
+                                });
+                            }}
+                            className="tap-press w-full flex items-center justify-between gap-3 text-left px-3.5 py-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[#38bdf8]/50 cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[13.5px] font-bold text-[var(--text-primary)]">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                                {item.desc}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full bg-[#38bdf8]/15 text-[#38bdf8] text-[10px] font-extrabold shrink-0">
+                              {item.badge}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -4626,6 +4923,24 @@ export default function App() {
                   <h3 className="text-base font-extrabold text-[var(--text-primary)] mb-2">
                     Tambah Musik atau Playlist
                   </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheet(null);
+                      setAiPlaylistOpen(true);
+                    }}
+                    className="tap-press w-full flex items-center gap-3 text-left px-3 py-3 rounded-xl hover:bg-[var(--bg-elevated)] cursor-pointer"
+                  >
+                    <Sparkles className="w-5 h-5 text-[#38bdf8]" />
+                    <div>
+                      <div className="text-sm font-bold text-[var(--text-primary)]">
+                        Buat Playlist Otomatis AI
+                      </div>
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        Tulis mood atau aktivitas, AI menyusun judul &amp; daftar lagunya
+                      </div>
+                    </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setSheet({ type: 'importLink' })}
@@ -5293,6 +5608,19 @@ export default function App() {
           </Suspense>
         )}
 
+        {/* Pembuat Playlist AI (Prompt -> Title + Description + Curated Tracks) */}
+        {aiPlaylistOpen && (
+          <Suspense fallback={null}>
+            <AiPlaylistModal
+              open={aiPlaylistOpen}
+              allKnownTracks={allKnownTracks}
+              onClose={() => setAiPlaylistOpen(false)}
+              onSavePlaylist={handleSaveAiPlaylist}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
+
         {/* Aesthetic Feature #1: Layar Ambien / Standby Clock Full-Screen */}
         {standbyOpen && (
           <Suspense fallback={null}>
@@ -5324,6 +5652,47 @@ export default function App() {
             />
           </Suspense>
         )}
+        {/* Native Android Dynamic Island permission prompt when playing without SYSTEM_ALERT_WINDOW */}
+        {isNativeOverlaySupported() &&
+          settings.diEnabled &&
+          overlayPermissionMissing &&
+          !overlayPromptDismissed &&
+          isPlaying && (
+            <div className="fixed top-[max(12px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[75] w-[calc(100%-24px)] max-w-md rounded-2xl border border-amber-400/35 bg-[#121318]/95 backdrop-blur-xl px-3.5 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.55)] flex items-center gap-2.5">
+              <div className="flex-1 min-w-0">
+                <div className="text-[12px] font-bold text-white leading-tight">
+                  Dynamic Island belum diizinkan
+                </div>
+                <div className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                  Aktifkan &ldquo;Display over other apps&rdquo; agar kapsul musik tampil di luar aplikasi.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await requestOverlayPermission();
+                  setOverlayPermissionMissing(!ok);
+                  showToast(
+                    ok
+                      ? 'Izin overlay aktif! Dynamic Island tampil saat keluar app.'
+                      : 'Pilih Zynova lalu aktifkan izin "Tampil di atas aplikasi lain".'
+                  );
+                }}
+                className="tap-press px-3 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-extrabold shrink-0 cursor-pointer"
+              >
+                Izinkan
+              </button>
+              <button
+                type="button"
+                aria-label="Tutup pengingat overlay"
+                onClick={() => setOverlayPromptDismissed(true)}
+                className="tap-press p-1 rounded-full text-zinc-400 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
         {/* Offline network state indicator */}
         <OfflineIndicator />
       </div>

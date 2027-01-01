@@ -1,26 +1,34 @@
 import { Track } from '../types';
 
-export type DynamicIslandAction = 'prev' | 'toggle' | 'next';
+export type DynamicIslandAction = 'prev' | 'toggle' | 'next' | 'play' | 'pause' | `seek:${number}` | string;
+
+type ListenerHandle =
+  | { remove?: () => void | Promise<void> }
+  | Promise<{ remove?: () => void | Promise<void> }>
+  | void;
 
 interface NativeDynamicIslandPlugin {
   canDrawOverlays: () => Promise<{ granted: boolean }>;
   requestOverlayPermission: () => Promise<{ granted: boolean }>;
   updateState: (opts: {
     enabled: boolean;
+    hasTrack?: boolean;
     title: string;
     artist: string;
+    album?: string;
     isPlaying: boolean;
     size?: string;
     style?: string;
-  }) => Promise<{ ok: boolean; reason?: string }>;
+    artworkUrl?: string;
+    durationMs?: number;
+    positionMs?: number;
+    playbackRate?: number;
+  }) => Promise<{ ok: boolean; reason?: string; overlayGranted?: boolean }>;
   hide: () => Promise<{ ok: boolean }>;
   addListener?: (
-    event: 'action',
-    cb: (data: { action: DynamicIslandAction }) => void
-  ) =>
-    | { remove?: () => void | Promise<void> }
-    | Promise<{ remove?: () => void | Promise<void> }>
-    | void;
+    event: string,
+    cb: (data: Record<string, unknown>) => void
+  ) => ListenerHandle;
 }
 
 interface CapacitorWindow extends Window {
@@ -72,13 +80,16 @@ export async function syncNativeDynamicIsland(opts: {
   capsuleText: string;
   size: string;
   style: string;
-}): Promise<void> {
+  positionSec?: number;
+  playbackRate?: number;
+}): Promise<{ ok: boolean; overlayGranted?: boolean; reason?: string } | null> {
   const plugin = getNativePlugin();
-  if (!plugin) return;
+  if (!plugin) return null;
   try {
-    if (!opts.enabled) {
+    const hasTrack = Boolean(opts.track);
+    if (!hasTrack && !opts.isPlaying) {
       await plugin.hide();
-      return;
+      return { ok: true };
     }
     const title = opts.track
       ? opts.capsuleText === 'Artis'
@@ -86,21 +97,35 @@ export async function syncNativeDynamicIsland(opts: {
         : opts.track.title
       : 'Zynova';
     const artist = opts.track ? opts.track.artist : 'Siap memutar musik';
-    await plugin.updateState({
-      enabled: true,
+    const artworkUrl =
+      opts.track?.cover && /^https?:\/\//i.test(opts.track.cover)
+        ? opts.track.cover
+        : '';
+    const durationMs = Math.max(1000, Math.round((opts.track?.duration || 180) * 1000));
+    const positionMs = Math.max(0, Math.round((opts.positionSec || 0) * 1000));
+    const res = await plugin.updateState({
+      enabled: opts.enabled,
+      hasTrack,
       title,
       artist,
+      album: 'Zynova',
       isPlaying: opts.isPlaying,
       size: opts.size,
       style: opts.style,
+      artworkUrl,
+      durationMs,
+      positionMs,
+      playbackRate: opts.playbackRate || 1,
     });
+    return res || { ok: true };
   } catch {
-    // ignore gracefully if service unavailable
+    return null;
   }
 }
 
-export function subscribeNativeDynamicIslandActions(
-  onAction: (action: DynamicIslandAction) => void
+function subscribePluginEvent(
+  eventName: string,
+  handler: (data: Record<string, unknown>) => void
 ): () => void {
   const plugin = getNativePlugin();
   if (!plugin || typeof plugin.addListener !== 'function') return () => {};
@@ -127,9 +152,7 @@ export function subscribeNativeDynamicIslandActions(
   };
 
   try {
-    const ret = plugin.addListener('action', (data) => {
-      if (data?.action) onAction(data.action);
-    });
+    const ret = plugin.addListener(eventName, handler);
     if (ret && typeof (ret as PromiseLike<{ remove?: () => void }>).then === 'function') {
       (ret as Promise<{ remove?: () => void | Promise<void> }>)
         .then(safeAttach)
@@ -145,6 +168,24 @@ export function subscribeNativeDynamicIslandActions(
     cancelled = true;
     removeFn?.();
   };
+}
+
+export function subscribeNativeDynamicIslandActions(
+  onAction: (action: DynamicIslandAction) => void
+): () => void {
+  return subscribePluginEvent('action', (data) => {
+    if (typeof data?.action === 'string' && data.action) {
+      onAction(data.action as DynamicIslandAction);
+    }
+  });
+}
+
+export function subscribeNativeOverlayPermissionChange(
+  onChanged: (granted: boolean) => void
+): () => void {
+  return subscribePluginEvent('overlayPermissionChanged', (data) => {
+    onChanged(Boolean(data?.granted));
+  });
 }
 
 // ---------- Web / PWA Floating Mini Dynamic Island (Picture-in-Picture Canvas) ----------

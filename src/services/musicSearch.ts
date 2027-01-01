@@ -1,23 +1,37 @@
 import { LyricLine, Track } from '../types';
-import { apiUrl, isFullAudioUrl, isPreviewAudioUrl, resolveStreamUrl } from './apiConfig';
+import {
+  apiUrl,
+  FALLBACK_NATIVE_API_BASE,
+  isFullAudioUrl,
+  isNativeCapacitorRuntime,
+  isPreviewAudioUrl,
+  resolveStreamUrl,
+} from './apiConfig';
+import { logAudioDiagnostic } from './audioDiagnostics';
 
 function getFetchCredentials(url: string): RequestCredentials {
   if (!/^https?:\/\//i.test(url) || typeof window === 'undefined') return 'same-origin';
   try {
     return new URL(url, window.location.href).origin === window.location.origin
       ? 'same-origin'
-      : 'include';
+      : 'omit';
   } catch {
-    return 'same-origin';
+    return 'omit';
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs: number,
+  init?: RequestInit
+): Promise<Response> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     return await fetch(url, {
+      ...init,
       credentials: getFetchCredentials(url),
+      redirect: 'follow',
       ...(controller ? { signal: controller.signal } : {}),
     });
   } finally {
@@ -38,7 +52,7 @@ export function getCachedFullAudioBlobUrl(streamUrl?: string): string | null {
 
 export async function fetchFullAudioBlobUrl(
   streamUrl: string,
-  options?: { skipCache?: boolean }
+  options?: { skipCache?: boolean; trackTitle?: string }
 ): Promise<string | null> {
   if (!streamUrl) return null;
   const resolved = resolveStreamUrl(streamUrl);
@@ -52,12 +66,27 @@ export async function fetchFullAudioBlobUrl(
     if (inflight) return inflight;
   }
 
+  const label = options?.trackTitle || 'Audio Stream';
   const job = (async (): Promise<string | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const res = await fetchWithTimeout(resolved, 35000);
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        if (!res.ok || ct.includes('text/html') || ct.includes('text/plain') || ct.includes('application/json')) {
+        const isCookieGate =
+          ct.includes('text/html') || (res.redirected && res.url.includes('__cookie_check'));
+        if (!res.ok || isCookieGate || ct.includes('text/plain') || ct.includes('application/json')) {
+          if (attempt === 1) {
+            logAudioDiagnostic({
+              trackTitle: label,
+              stage: 'stream',
+              status: res.status,
+              contentType: ct || 'unknown',
+              url: resolved,
+              detail: isCookieGate
+                ? 'Stream dialihkan ke halaman autentikasi/cookie backend'
+                : `Gagal mengambil stream penuh (HTTP ${res.status})`,
+            });
+          }
           if (attempt === 0) {
             await new Promise((r) => window.setTimeout(r, res.status === 429 ? 1100 : 450));
             continue;
@@ -66,6 +95,16 @@ export async function fetchFullAudioBlobUrl(
         }
         const blob = await res.blob();
         if (blob.size < 16384) {
+          if (attempt === 1) {
+            logAudioDiagnostic({
+              trackTitle: label,
+              stage: 'stream',
+              status: res.status,
+              contentType: ct || blob.type,
+              url: resolved,
+              detail: `Ukuran file stream terlalu kecil (${blob.size} byte)`,
+            });
+          }
           if (attempt === 0) {
             await new Promise((r) => window.setTimeout(r, 450));
             continue;
@@ -85,7 +124,18 @@ export async function fetchFullAudioBlobUrl(
         }
         fullAudioBlobCache.set(resolved, blobUrl);
         return blobUrl;
-      } catch {
+      } catch (err) {
+        if (attempt === 1) {
+          logAudioDiagnostic({
+            trackTitle: label,
+            stage: 'stream',
+            url: resolved,
+            detail:
+              err instanceof Error && err.name === 'AbortError'
+                ? 'Timeout memuat stream audio penuh (35 detik)'
+                : `Error jaringan/CORS saat mengambil stream penuh: ${err instanceof Error ? err.message : 'unknown'}`,
+          });
+        }
         if (attempt === 0) {
           await new Promise((r) => window.setTimeout(r, 350));
           continue;
@@ -421,6 +471,92 @@ export function extractFullAudioSourceId(url?: string): string | null {
   return null;
 }
 
+interface AudiusDirectTrack {
+  id: string;
+  title?: string;
+  duration?: number;
+  is_streamable?: boolean;
+  user?: { name?: string };
+  artwork?: { '480x480'?: string; '150x150'?: string };
+}
+
+const AUDIUS_DIRECT_HOSTS = [
+  'https://api.audius.co',
+  'https://discoveryprovider.audius.co',
+];
+
+async function resolveFromAudiusDirect(
+  title: string,
+  artist: string,
+  expectedDurSec: number,
+  excludeIds: string[]
+): Promise<FullTrackResolution | null> {
+  const cleanTitle = cleanLookupTitle(title) || title.trim();
+  const cleanArtist = cleanLookupArtist(artist);
+  const query = [cleanTitle, cleanArtist].filter(Boolean).join(' ').trim();
+  if (!query) return null;
+  const exSet = new Set(excludeIds);
+
+  for (const host of AUDIUS_DIRECT_HOSTS) {
+    try {
+      const searchUrl = `${host}/v1/tracks/search?query=${encodeURIComponent(
+        query
+      )}&app_name=Zynova&limit=10`;
+      const res = await fetchWithTimeout(searchUrl, 8000);
+      if (!res.ok) continue;
+      const json = (await res.json()) as { data?: AudiusDirectTrack[] };
+      const list = Array.isArray(json.data) ? json.data : [];
+
+      let best: { score: number; tr: AudiusDirectTrack } | null = null;
+      for (const tr of list) {
+        if (!tr?.id || exSet.has(tr.id) || tr.is_streamable === false) continue;
+        const dur = Number(tr.duration) || 0;
+        if (dur < 45) continue; // skip snippets
+
+        const titleScore = tokenOverlapScore(cleanTitle, tr.title || '');
+        const artistScore = cleanArtist
+          ? tokenOverlapScore(cleanArtist, tr.user?.name || '')
+          : 0.4;
+        if (titleScore < 0.35) continue;
+
+        let score = titleScore * 60 + artistScore * 30;
+        if (expectedDurSec > 45 && dur > 45) {
+          const diff = Math.abs(dur - expectedDurSec);
+          if (diff <= 8) score += 20;
+          else if (diff > 60) score -= 22;
+        }
+        if (!best || score > best.score) {
+          best = { score, tr };
+        }
+      }
+
+      if (best && best.score >= 38) {
+        const streamUrl = `${host}/v1/tracks/${encodeURIComponent(
+          best.tr.id
+        )}/stream?app_name=Zynova`;
+        logAudioDiagnostic({
+          trackTitle: title,
+          stage: 'audius-direct',
+          url: streamUrl,
+          detail: `Fallback penuh berhasil lewat Audius Direct (${Math.round(
+            best.tr.duration || 180
+          )} dtk)`,
+        });
+        return {
+          streamUrl,
+          duration: Math.round(best.tr.duration || expectedDurSec || 180),
+          source: 'audius-direct',
+          isHls: false,
+          cover: best.tr.artwork?.['480x480'] || best.tr.artwork?.['150x150'],
+        };
+      }
+    } catch {
+      // try next discovery host
+    }
+  }
+  return null;
+}
+
 export async function resolveFullTrackAudio(
   track: Track,
   options?: ResolveFullAudioOptions
@@ -471,20 +607,47 @@ export async function resolveFullTrackAudio(
     if (excludeIds.length > 0) qs.set('exclude', excludeIds.join(','));
     const relPath = `/api/full-audio/resolve?${qs.toString()}`;
     const primaryUrl = apiUrl(relPath);
-    const urlsToTry = primaryUrl === relPath ? [primaryUrl, primaryUrl] : [primaryUrl, relPath, relPath];
+    const nativeCap = isNativeCapacitorRuntime();
+
+    // Inside Capacitor APK (https://localhost), NEVER call relPath because it hits local WebView static files!
+    const urlsToTry: string[] = [primaryUrl, primaryUrl];
+    if (
+      nativeCap &&
+      FALLBACK_NATIVE_API_BASE &&
+      !primaryUrl.startsWith(FALLBACK_NATIVE_API_BASE)
+    ) {
+      urlsToTry.push(`${FALLBACK_NATIVE_API_BASE}${relPath}`);
+    }
+
+    let lastFailureReason = '';
 
     for (let attempt = 0; attempt < urlsToTry.length; attempt++) {
+      const targetUrl = urlsToTry[attempt];
       try {
-        const res = await fetchWithTimeout(urlsToTry[attempt], 22000);
+        const res = await fetchWithTimeout(targetUrl, 25000);
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        if (!res.ok || ct.includes('text/html') || ct.includes('text/plain')) {
+        const isCookieGate =
+          ct.includes('text/html') || (res.redirected && res.url.includes('__cookie_check'));
+
+        if (!res.ok || isCookieGate || ct.includes('text/plain')) {
+          lastFailureReason = isCookieGate
+            ? `Redirect ke __cookie_check / text/html (HTTP ${res.status})`
+            : `HTTP ${res.status} (${ct || 'no content-type'})`;
+          logAudioDiagnostic({
+            trackTitle: track.title,
+            stage: 'resolve',
+            status: res.status,
+            contentType: ct,
+            url: targetUrl,
+            detail: `Percobaan ${attempt + 1}/${urlsToTry.length}: ${lastFailureReason}`,
+          });
           if (attempt < urlsToTry.length - 1) {
-            await new Promise((r) => window.setTimeout(r, res.status === 429 ? 1000 : 450));
+            await new Promise((r) => window.setTimeout(r, res.status === 429 ? 950 : 350));
             continue;
           }
-          if (excludeIds.length === 0) fullAudioCache.set(key, { result: null, at: Date.now() });
-          return null;
+          break;
         }
+
         const data = (await res.json()) as {
           found?: boolean;
           streamUrl?: string;
@@ -493,9 +656,18 @@ export async function resolveFullTrackAudio(
           isHls?: boolean;
           cover?: string;
         };
+
         if (data.found && data.streamUrl && !isPreviewAudioUrl(data.streamUrl)) {
+          // Ensure streamUrl points to the exact backend origin that actually succeeded
+          let resolvedStream = data.streamUrl;
+          if (resolvedStream.startsWith('/api/') && /^https?:\/\//i.test(targetUrl)) {
+            resolvedStream = `${new URL(targetUrl).origin}${resolvedStream}`;
+          } else {
+            resolvedStream = resolveStreamUrl(resolvedStream);
+          }
+
           const result: FullTrackResolution = {
-            streamUrl: resolveStreamUrl(data.streamUrl),
+            streamUrl: resolvedStream,
             duration: data.duration || track.duration || 180,
             source: data.source || 'full',
             isHls: Boolean(data.isHls),
@@ -504,16 +676,58 @@ export async function resolveFullTrackAudio(
           if (excludeIds.length === 0) fullAudioCache.set(key, { result, at: Date.now() });
           return result;
         }
-        if (excludeIds.length === 0) fullAudioCache.set(key, { result: null, at: Date.now() });
-        return null;
-      } catch {
+
+        lastFailureReason = 'Backend mengembalikan found=false';
+        logAudioDiagnostic({
+          trackTitle: track.title,
+          stage: 'resolve',
+          status: res.status,
+          contentType: ct,
+          url: targetUrl,
+          detail: lastFailureReason,
+        });
+        break;
+      } catch (err) {
+        lastFailureReason =
+          err instanceof Error && err.name === 'AbortError'
+            ? 'Timeout (25 detik)'
+            : err instanceof Error
+            ? err.message
+            : 'Network / CORS error';
+        logAudioDiagnostic({
+          trackTitle: track.title,
+          stage: 'resolve',
+          url: targetUrl,
+          detail: `Percobaan ${attempt + 1}/${urlsToTry.length}: ${lastFailureReason}`,
+        });
         if (attempt < urlsToTry.length - 1) {
           await new Promise((r) => window.setTimeout(r, 350));
           continue;
         }
-        return null;
       }
     }
+
+    // Fallback: direct CORS-friendly Audius API before dropping to 30-second preview
+    const directAudius = await resolveFromAudiusDirect(
+      track.title,
+      track.artist,
+      track.duration > 40 ? track.duration : 0,
+      excludeIds
+    );
+    if (directAudius) {
+      if (excludeIds.length === 0) fullAudioCache.set(key, { result: directAudius, at: Date.now() });
+      return directAudius;
+    }
+
+    if (lastFailureReason) {
+      logAudioDiagnostic({
+        trackTitle: track.title,
+        stage: 'fallback-preview',
+        url: primaryUrl,
+        detail: `Semua sumber full gagal (${lastFailureReason}) — berisiko jatuh ke preview 30 detik`,
+      });
+    }
+    if (excludeIds.length === 0) fullAudioCache.set(key, { result: null, at: Date.now() });
     return null;
   })().finally(() => {
     if (!skipCache && excludeIds.length === 0) {
@@ -550,7 +764,8 @@ export async function fetchSpotifyTrackCovers(
     while (cursor < chunks.length) {
       const chunk = chunks[cursor++];
       try {
-        const res = await fetch(apiUrl('/api/spotify/covers'), {
+        const target = apiUrl('/api/spotify/covers');
+        const res = await fetchWithTimeout(target, 12000, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ items: chunk }),
@@ -825,8 +1040,9 @@ export async function searchYouTubeMusic(query: string, limit = 12): Promise<Tra
   if (cached) return cached;
 
   try {
-    const res = await fetch(
-      apiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=${limit}`)
+    const res = await fetchWithTimeout(
+      apiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+      15000
     );
     if (!res.ok) return [];
     const json = (await res.json()) as {
@@ -911,7 +1127,10 @@ export async function extractYouTubeMusicPlaylist(inputUrl: string): Promise<Ext
   if (!parsed) return null;
 
   try {
-    const res = await fetch(apiUrl(`/api/youtube/extract?url=${encodeURIComponent(inputUrl.trim())}`));
+    const res = await fetchWithTimeout(
+      apiUrl(`/api/youtube/extract?url=${encodeURIComponent(inputUrl.trim())}`),
+      18000
+    );
     if (res.ok) {
       const json = (await res.json()) as {
         name?: string;
@@ -1386,7 +1605,10 @@ export async function fetchRealLyrics(
 
 export async function extractSpotifyPlaylist(inputUrl: string): Promise<ExtractedYouTubePlaylist | null> {
   try {
-    const res = await fetch(apiUrl(`/api/spotify/extract?url=${encodeURIComponent(inputUrl.trim())}`));
+    const res = await fetchWithTimeout(
+      apiUrl(`/api/spotify/extract?url=${encodeURIComponent(inputUrl.trim())}`),
+      18000
+    );
     if (!res.ok) return null;
     const json = (await res.json()) as {
       name?: string;
@@ -1472,7 +1694,10 @@ export async function extractUniversalMusicLink(inputUrl: string): Promise<{
 
   // 3. Any other music link (spotify.link, spoti.fi, SoundCloud sets/tracks, Apple Music, MP3/M4A/WAV, webpage)
   try {
-    const res = await fetch(apiUrl(`/api/link/inspect?url=${encodeURIComponent(raw)}`));
+    const res = await fetchWithTimeout(
+      apiUrl(`/api/link/inspect?url=${encodeURIComponent(raw)}`),
+      18000
+    );
     if (res.ok) {
       const json = (await res.json()) as {
         name?: string;

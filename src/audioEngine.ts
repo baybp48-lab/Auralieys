@@ -83,6 +83,8 @@ class AuvalysAudioEngine {
   private mediaSourceB: MediaElementAudioSourceNode | null = null;
   private deckGainA: GainNode | null = null;
   private deckGainB: GainNode | null = null;
+  private deckBassA: BiquadFilterNode | null = null;
+  private deckBassB: BiquadFilterNode | null = null;
   private activeDeck: 'A' | 'B' = 'A';
   private hls: Hls | null = null;
   private hlsB: Hls | null = null;
@@ -131,6 +133,9 @@ class AuvalysAudioEngine {
   private panBalance = 0;
   private smoothPauseFade = true;
   private crossfadeSec = 3;
+  private autoMixEnabled = false;
+  private autoMixCrossfadeSec = 4;
+  private autoMixBassDip = true;
   private gaplessEnabled = true;
   private playbackRate = 1;
   private pitchSemi = 0;
@@ -139,6 +144,9 @@ class AuvalysAudioEngine {
   private spatialActive = false;
   private spatialStartMs = 0;
   private styleLowpassHz = 20000;
+  private currentBass = 0;
+  private currentTreble = 0;
+  private currentEqBands: number[] = [0, 0, 0, 0, 0];
   private pendingFx: AudioFxSettings | null = null;
   private corsFallbackActive = false;
 
@@ -176,7 +184,7 @@ class AuvalysAudioEngine {
         if (ctx && this.deckGainA && !this.mediaSource) {
           try {
             this.mediaSource = ctx.createMediaElementSource(el);
-            this.mediaSource.connect(this.deckGainA);
+            this.mediaSource.connect(this.deckBassA || this.deckGainA);
           } catch {
             this.mediaSource = null;
           }
@@ -190,7 +198,7 @@ class AuvalysAudioEngine {
         if (ctx && this.deckGainB && !this.mediaSourceB) {
           try {
             this.mediaSourceB = ctx.createMediaElementSource(elB);
-            this.mediaSourceB.connect(this.deckGainB);
+            this.mediaSourceB.connect(this.deckBassB || this.deckGainB);
           } catch {
             this.mediaSourceB = null;
           }
@@ -303,6 +311,19 @@ class AuvalysAudioEngine {
         this.deckGainA.gain.value = 1.0;
         this.deckGainB = this.ctx.createGain();
         this.deckGainB.gain.value = 0.0;
+
+        // Per-deck low-shelf filters for Auto-Mix Bass Dip transitions
+        this.deckBassA = this.ctx.createBiquadFilter();
+        this.deckBassA.type = 'lowshelf';
+        this.deckBassA.frequency.value = 140;
+        this.deckBassA.gain.value = 0;
+        this.deckBassA.connect(this.deckGainA);
+
+        this.deckBassB = this.ctx.createBiquadFilter();
+        this.deckBassB.type = 'lowshelf';
+        this.deckBassB.frequency.value = 140;
+        this.deckBassB.gain.value = 0;
+        this.deckBassB.connect(this.deckGainB);
 
         // 1. Clean Butterworth sub-rumble filter (tighter bass without mud)
         this.rumbleCut = this.ctx.createBiquadFilter();
@@ -584,6 +605,30 @@ class AuvalysAudioEngine {
     }
   }
 
+  private hasActiveDspProcessing(): boolean {
+    if (Math.abs(this.currentBass) > 0.05 || Math.abs(this.currentTreble) > 0.05) {
+      return true;
+    }
+    if (this.currentEqBands.some((v) => Math.abs(v) > 0.05)) {
+      return true;
+    }
+    if (
+      this.spacePct > 0 ||
+      this.karaokeMode ||
+      this.spatialActive ||
+      Math.abs(this.panBalance) > 0.01 ||
+      this.styleLowpassHz < 19500 ||
+      this.volumeBoostPct !== 100
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private isBypassedChain(): boolean {
+    return this.fxBypass || !this.hasActiveDspProcessing();
+  }
+
   private rewireSignalChain(): void {
     if (!this.ctx || !this.deckGainA || !this.deckGainB || !this.masterGain || !this.rumbleCut || !this.kOut) {
       return;
@@ -594,9 +639,9 @@ class AuvalysAudioEngine {
     try { this.deckGainA.disconnect(); } catch { /* ignore */ }
     try { this.deckGainB.disconnect(); } catch { /* ignore */ }
 
-    if (this.fxBypass) {
-      // TRUE BYPASS: audio flows straight deck -> masterGain -> analyser -> destination
-      // Zero BiquadFilter, EQ, DelayNode reverb, Compressor, WaveShaper, Karaoke or Panner CPU load!
+    if (this.isBypassedChain()) {
+      // SMART AUTO-BYPASS (explicit fxBypass OR neutral flat DSP):
+      // Audio flows straight deck -> masterGain -> analyser -> destination with ZERO Biquad/Compressor/WaveShaper CPU load!
       if (this.reverbConnected && postEq && this.revDelayL && this.revDelayR && this.wetGain && this.compressor) {
         try { postEq.disconnect(this.revDelayL); } catch { /* ignore */ }
         try { postEq.disconnect(this.revDelayR); } catch { /* ignore */ }
@@ -626,7 +671,7 @@ class AuvalysAudioEngine {
       return;
     }
 
-    // Normal DSP path: deck -> rumbleCut -> ... -> kOut
+    // Active DSP path: deck -> rumbleCut -> ... -> kOut
     this.deckGainA.connect(this.rumbleCut);
     this.deckGainB.connect(this.rumbleCut);
 
@@ -731,7 +776,7 @@ class AuvalysAudioEngine {
       g.gain.exponentialRampToValueAtTime(0.28, t + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0008, t + 0.42);
       osc.connect(g);
-      const sfxOut = this.fxBypass ? this.masterGain : this.compressor;
+      const sfxOut = this.isBypassedChain() ? this.masterGain : this.compressor;
       g.connect(sfxOut || ctx.destination);
       osc.start(t);
       osc.stop(t + 0.45);
@@ -739,9 +784,24 @@ class AuvalysAudioEngine {
   }
 
   public applyFx(fx: AudioFxSettings): void {
+    const prevBypass = this.isBypassedChain();
     this.pendingFx = fx;
+    this.currentBass = fx.bass || 0;
+    this.currentTreble = fx.treble || 0;
+    this.currentEqBands = [
+      fx.eqBands?.[0] || 0,
+      fx.eqBands?.[1] || 0,
+      fx.eqBands?.[2] || 0,
+      fx.eqBands?.[3] || 0,
+      fx.eqBands?.[4] || 0,
+    ];
+    if (this.isBypassedChain() !== prevBypass) {
+      this.rewireSignalChain();
+    }
+
     const volNorm = Math.max(0, Math.min(1, fx.volume / 100));
     const powerScale = (this.volumeBoostPct / 100) * this.loudnessBoost;
+    const bypassed = this.isBypassedChain();
 
     // Keep <audio> element at unity gain when Web Audio mediaSource handles volume + boost
     // so volume isn't squared/halved down. Only scale element volume in CORS fallback mode.
@@ -773,7 +833,10 @@ class AuvalysAudioEngine {
     if (this.preampGain) {
       this.preampGain.gain.setTargetAtTime(powerScale, now, 0.04);
     }
-    this.masterGain.gain.setTargetAtTime(volNorm, now, 0.04);
+    const bypassGain = bypassed
+      ? Math.min(1.12, volNorm * (this.fxBypass ? 1.0 : this.loudnessBoost))
+      : volNorm;
+    this.masterGain.gain.setTargetAtTime(bypassGain, now, 0.04);
   }
 
   public setQuality(q: 'Hemat' | 'Seimbang' | 'Jernih' | 'Hi-Fi'): void {
@@ -794,13 +857,18 @@ class AuvalysAudioEngine {
     smoothPauseFade?: boolean;
     fxBypass?: boolean;
   }): void {
+    const prevBypass = this.isBypassedChain();
     let needsRewire = false;
     if (typeof opts.fxBypass === 'boolean' && opts.fxBypass !== this.fxBypass) {
       this.fxBypass = opts.fxBypass;
       needsRewire = true;
     }
     if (typeof opts.volumeBoost === 'number') {
-      this.volumeBoostPct = Math.max(80, Math.min(200, opts.volumeBoost));
+      const nextBoost = Math.max(80, Math.min(200, opts.volumeBoost));
+      if ((nextBoost !== 100) !== (this.volumeBoostPct !== 100)) {
+        needsRewire = true;
+      }
+      this.volumeBoostPct = nextBoost;
     }
     if (typeof opts.karaokeMode === 'boolean') {
       if (opts.karaokeMode !== this.karaokeMode) needsRewire = true;
@@ -824,7 +892,7 @@ class AuvalysAudioEngine {
     if (typeof opts.smoothPauseFade === 'boolean') {
       this.smoothPauseFade = opts.smoothPauseFade;
     }
-    if (needsRewire) {
+    if (needsRewire || this.isBypassedChain() !== prevBypass) {
       this.rewireSignalChain();
     }
     if (this.pendingFx) {
@@ -841,7 +909,26 @@ class AuvalysAudioEngine {
     }
   }
 
+  public setAutoMixOptions(opts: {
+    enabled?: boolean;
+    crossfadeSec?: number;
+    bassDip?: boolean;
+  }): void {
+    if (typeof opts.enabled === 'boolean') {
+      this.autoMixEnabled = opts.enabled;
+    }
+    if (typeof opts.crossfadeSec === 'number' && Number.isFinite(opts.crossfadeSec)) {
+      this.autoMixCrossfadeSec = Math.max(0, Math.min(10, opts.crossfadeSec));
+    }
+    if (typeof opts.bassDip === 'boolean') {
+      this.autoMixBassDip = opts.bassDip;
+    }
+  }
+
   public getCrossfadeSec(): number {
+    if (this.autoMixEnabled) {
+      return this.autoMixCrossfadeSec;
+    }
     return this.crossfadeSec;
   }
 
@@ -1025,7 +1112,7 @@ class AuvalysAudioEngine {
 
   public playQuizTone(ok: boolean): void {
     const ctx = this.ensureContext();
-    const sfxOut = this.fxBypass ? this.masterGain : this.compressor;
+    const sfxOut = this.isBypassedChain() ? this.masterGain : this.compressor;
     if (!ctx || !sfxOut) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const now = ctx.currentTime + 0.01;
@@ -1053,6 +1140,7 @@ class AuvalysAudioEngine {
     spatial?: boolean;
     lowpassHz?: number;
   }): void {
+    const prevBypass = this.isBypassedChain();
     const prevSpaceOn = this.spacePct > 0;
     const prevSpatial = this.spatialActive;
     this.pitchSemi = Math.max(-6, Math.min(6, opts.pitchSemi || 0));
@@ -1065,7 +1153,11 @@ class AuvalysAudioEngine {
     }
     this.spatialActive = nextSpatial;
 
-    if ((this.spacePct > 0) !== prevSpaceOn || this.spatialActive !== prevSpatial) {
+    if (
+      (this.spacePct > 0) !== prevSpaceOn ||
+      this.spatialActive !== prevSpatial ||
+      this.isBypassedChain() !== prevBypass
+    ) {
       this.rewireSignalChain();
     }
 
@@ -1096,7 +1188,7 @@ class AuvalysAudioEngine {
 
   public playChordStrum(freqs: number[]): void {
     const ctx = this.ensureContext();
-    const sfxOut = this.fxBypass ? this.masterGain : this.compressor;
+    const sfxOut = this.isBypassedChain() ? this.masterGain : this.compressor;
     if (!ctx || !sfxOut) return;
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
@@ -1298,7 +1390,7 @@ class AuvalysAudioEngine {
         if (ctx && this.deckGainA && !this.mediaSource) {
           try {
             this.mediaSource = ctx.createMediaElementSource(el);
-            this.mediaSource.connect(this.deckGainA);
+            this.mediaSource.connect(this.deckBassA || this.deckGainA);
           } catch {
             this.mediaSource = null;
           }
@@ -1308,7 +1400,7 @@ class AuvalysAudioEngine {
         if (ctx && this.deckGainB && !this.mediaSourceB) {
           try {
             this.mediaSourceB = ctx.createMediaElementSource(el);
-            this.mediaSourceB.connect(this.deckGainB);
+            this.mediaSourceB.connect(this.deckBassB || this.deckGainB);
           } catch {
             this.mediaSourceB = null;
           }
@@ -1361,9 +1453,7 @@ class AuvalysAudioEngine {
           manifestLoadingMaxRetry: 3,
           levelLoadingMaxRetry: 3,
           xhrSetup: (xhr, reqUrl) => {
-            if (!isCrossOriginUrl(reqUrl)) {
-              xhr.withCredentials = true;
-            }
+            xhr.withCredentials = !isCrossOriginUrl(reqUrl);
           },
         });
         let fatalRecoverCount = 0;
@@ -1450,6 +1540,8 @@ class AuvalysAudioEngine {
       const otherGain = deck === 'A' ? this.deckGainB : this.deckGainA;
       if (activeGain) activeGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.02);
       if (otherGain) otherGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.02);
+      if (this.deckBassA) this.deckBassA.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
+      if (this.deckBassB) this.deckBassB.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
     }
     return this.ensureDeckStream(deck, url);
   }
@@ -1460,8 +1552,12 @@ class AuvalysAudioEngine {
     const ctx = this.ensureContext();
     const { el } = this.ensureDeckStream(standbyDeck, track.audioUrl);
     const standbyGain = standbyDeck === 'A' ? this.deckGainA : this.deckGainB;
+    const standbyBass = standbyDeck === 'A' ? this.deckBassA : this.deckBassB;
     if (ctx && standbyGain) {
       standbyGain.gain.setValueAtTime(0, ctx.currentTime);
+    }
+    if (ctx && standbyBass) {
+      standbyBass.gain.setValueAtTime(0, ctx.currentTime);
     }
     el.volume = 1.0;
     try {
@@ -1483,6 +1579,8 @@ class AuvalysAudioEngine {
     const oldEl = oldDeck === 'A' ? this.htmlAudio : this.htmlAudioB;
     const oldGain = oldDeck === 'A' ? this.deckGainA : this.deckGainB;
     const newGain = newDeck === 'A' ? this.deckGainA : this.deckGainB;
+    const oldBass = oldDeck === 'A' ? this.deckBassA : this.deckBassB;
+    const newBass = newDeck === 'A' ? this.deckBassA : this.deckBassB;
 
     if (this.crossfadeTimer !== null) {
       window.clearTimeout(this.crossfadeTimer);
@@ -1510,6 +1608,19 @@ class AuvalysAudioEngine {
     newGain.gain.setValueAtTime(dur > 0.15 ? 0.001 : 0.9, now);
     newGain.gain.linearRampToValueAtTime(1.0, now + dur);
 
+    // Auto-EQ Bass Dip: smoothly ducks outgoing deck low-end so incoming bass kicks in cleanly
+    if (oldBass) {
+      oldBass.gain.cancelScheduledValues(now);
+      oldBass.gain.setValueAtTime(0, now);
+      if (this.autoMixEnabled && this.autoMixBassDip && dur >= 0.8) {
+        oldBass.gain.linearRampToValueAtTime(-10.5, now + dur * 0.65);
+      }
+    }
+    if (newBass) {
+      newBass.gain.cancelScheduledValues(now);
+      newBass.gain.setValueAtTime(0, now);
+    }
+
     const beginNew = () => {
       try {
         newEl.currentTime = 0;
@@ -1535,6 +1646,9 @@ class AuvalysAudioEngine {
     this.crossfadeTimer = window.setTimeout(() => {
       if (oldEl && this.activeDeck !== oldDeck) {
         oldEl.pause();
+      }
+      if (oldBass && this.ctx) {
+        oldBass.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
       }
       this.crossfadeTimer = null;
     }, Math.round(dur * 1000) + 120);
@@ -1566,7 +1680,7 @@ class AuvalysAudioEngine {
   }
 
   private scheduleStep(track: Track, step: number, time: number): void {
-    const targetNode = this.fxBypass ? this.masterGain : this.bassFilter;
+    const targetNode = this.isBypassedChain() ? this.masterGain : this.bassFilter;
     if (!this.ctx || !targetNode) return;
     const syn = track.synth;
     const scale = syn.scale;
@@ -1655,7 +1769,7 @@ class AuvalysAudioEngine {
         g.gain.exponentialRampToValueAtTime(0.001, time + stepDur * 7.4);
         osc.connect(lp);
         lp.connect(g);
-        g.connect(this.bassFilter!);
+        g.connect(targetNode);
         osc.start(time);
         osc.stop(time + stepDur * 7.8);
       });
@@ -2063,7 +2177,7 @@ class AuvalysAudioEngine {
 
   public triggerDjSfx(kind: 'scratch' | 'drop' | 'horn'): void {
     const ctx = this.ensureContext();
-    const sfxOut = this.fxBypass ? this.masterGain : this.compressor;
+    const sfxOut = this.isBypassedChain() ? this.masterGain : this.compressor;
     if (!ctx || !sfxOut) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const t = ctx.currentTime;

@@ -53,7 +53,7 @@ import {
   ListMusic,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
-import { formatTime, SOUND_STYLES } from '../data';
+import { AUDIO_QUALITY_META, formatTime, SOUND_STYLES } from '../data';
 import {
   DISCOVERY_GENRES,
   fetchSoundFreelyLofiTracks,
@@ -67,8 +67,16 @@ import {
   isFloatingPipSupported,
   isNativeOverlaySupported,
   requestOverlayPermission,
+  subscribeNativeOverlayPermissionChange,
   toggleFloatingPipIsland,
 } from '../services/dynamicIslandBridge';
+import { getApiBaseUrl } from '../services/apiConfig';
+import {
+  type AudioDiagnosticEntry,
+  clearAudioDiagnostics,
+  getAudioDiagnostics,
+  subscribeAudioDiagnostics,
+} from '../services/audioDiagnostics';
 import { AtmosphereTheme, PlayerState, Playlist, SoundStyleId, StudioSettings, SubPage, Track } from '../types';
 import { CoverCollage, ToggleSwitch, WaveformDots } from './SharedUI';
 import { GoogleAuthCard } from './GoogleAuthCard';
@@ -137,6 +145,7 @@ interface SettingsPagesProps {
   onOpenAi: () => void;
   onOpenSongStudio: () => void;
   onSaveSmartPlaylist: (name: string, trackIds: string[]) => void;
+  onOpenDjExport?: (playlistId: string) => void;
   authUser: User | null;
   authLoading: boolean;
   cloudSyncing: boolean;
@@ -254,6 +263,7 @@ export function SettingsPages({
   onOpenAi,
   onOpenSongStudio,
   onSaveSmartPlaylist,
+  onOpenDjExport,
   authUser,
   authLoading,
   cloudSyncing,
@@ -289,19 +299,32 @@ export function SettingsPages({
 
   const [overlayGranted, setOverlayGranted] = useState(false);
   const [pipActive, setPipActive] = useState(false);
+  const [audioDiagOpen, setAudioDiagOpen] = useState(false);
+  const [audioDiags, setAudioDiags] = useState<AudioDiagnosticEntry[]>(() => getAudioDiagnostics());
   const nativeOverlayAvailable = isNativeOverlaySupported();
   const pipSupported = isFloatingPipSupported();
+
+  useEffect(() => {
+    setAudioDiags(getAudioDiagnostics());
+    return subscribeAudioDiagnostics(() => {
+      setAudioDiags(getAudioDiagnostics());
+    });
+  }, []);
 
   useEffect(() => {
     if (subPage !== 'island') return;
     setPipActive(isFloatingPipActive());
     if (!nativeOverlayAvailable) return;
     checkOverlayPermission().then(setOverlayGranted).catch(() => {});
+    const unsubPerm = subscribeNativeOverlayPermissionChange(setOverlayGranted);
     const onFocus = () => {
       checkOverlayPermission().then(setOverlayGranted).catch(() => {});
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      unsubPerm();
+      window.removeEventListener('focus', onFocus);
+    };
   }, [subPage, nativeOverlayAvailable]);
 
   useEffect(() => {
@@ -1093,32 +1116,119 @@ export function SettingsPages({
             <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
               Kualitas Audio
             </div>
-            <div className="grid grid-cols-4 gap-2 mb-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2">
               {qualities.map(({ id, icon: Icon }) => {
                 const active = settings.pbQuality === id;
+                const meta = AUDIO_QUALITY_META[id];
                 return (
                   <button
                     key={id}
                     type="button"
                     onClick={() => {
                       onUpdateSettings({ pbQuality: id });
-                      onToast(`Kualitas audio: ${id}`);
+                      onToast(`Kualitas audio: ${meta.shortLabel} (${meta.bitrateLabel})`);
                     }}
-                    className={`tap-press flex flex-col items-center gap-1.5 py-3 px-1 rounded-2xl border-[1.5px] text-[11.5px] font-semibold cursor-pointer transition-all ${
+                    className={`tap-press flex flex-col items-center gap-1 py-3 px-2 rounded-2xl border-[1.5px] cursor-pointer transition-all ${
                       active
                         ? 'border-[#1ed760] bg-[#1ed760]/15 text-[#1ed760] shadow-[0_8px_22px_rgba(30,215,96,0.2)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)]'
                     }`}
                   >
                     <Icon className="w-5 h-5" />
-                    <span>{id}</span>
+                    <span className="text-[12px] font-bold leading-tight">{meta.shortLabel}</span>
+                    <span
+                      className={`text-[10px] font-semibold tabular-nums ${
+                        active ? 'text-[#1ed760]/90' : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {meta.bitrateLabel}
+                    </span>
                   </button>
                 );
               })}
             </div>
-            <p className="px-1 text-xs text-[var(--text-secondary)]">
-              Mengatur filter kejernihan synth &amp; pemutaran lokal
-            </p>
+            <div className="px-2.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-start gap-2">
+              <span className="w-2 h-2 rounded-full bg-[#1ed760] mt-1.5 shrink-0" />
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                <strong className="text-[var(--text-primary)]">
+                  {AUDIO_QUALITY_META[settings.pbQuality].label} ({AUDIO_QUALITY_META[settings.pbQuality].bitrateLabel}):
+                </strong>{' '}
+                {AUDIO_QUALITY_META[settings.pbQuality].desc}. Streaming online tetap mengikuti bitrate asli server (belum true lossless).
+              </p>
+            </div>
+          </div>
+
+          {/* Mix Playlist-mu: Auto-Mix & Auto-EQ Bass Dip */}
+          <div className="auv-card rounded-[22px] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <IconBadge icon={Disc3} bg="bg-gradient-to-br from-[#1ed760] to-[#0ea5e9]" color="text-[#051b0c]" />
+                <div>
+                  <div className="text-[14px] font-bold text-[var(--text-primary)]">
+                    Auto-Mix Playlist
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Transisi halus ala DJ dengan Web Audio API (0–10 detik)
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(settings.autoMixEnabled)}
+                onChange={() => {
+                  const next = !Boolean(settings.autoMixEnabled);
+                  onUpdateSettings({ autoMixEnabled: next });
+                  onToast(next ? 'Auto-Mix Playlist aktif' : 'Auto-Mix dimatikan');
+                }}
+                label="Aktifkan Auto-Mix Playlist"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[var(--text-primary)]">Durasi Crossfade Auto-Mix</span>
+                <span className="font-extrabold text-[#1ed760] tabular-nums">
+                  {(settings.autoMixCrossfadeSec ?? 4) === 0 ? 'Mati (0d)' : `${settings.autoMixCrossfadeSec ?? 4} detik`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={10}
+                step={1}
+                value={settings.autoMixCrossfadeSec ?? 4}
+                aria-label="Durasi Crossfade Auto-Mix 0 sampai 10 detik"
+                onChange={(e) =>
+                  onUpdateSettings({
+                    autoMixCrossfadeSec: Number(e.target.value),
+                    autoMixEnabled: Number(e.target.value) > 0 ? true : settings.autoMixEnabled,
+                  })
+                }
+                className="auv-range w-full"
+              />
+              <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                <span>0d (Tanpa jeda)</span>
+                <span>5d</span>
+                <span>10d (Halus)</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-[var(--border-subtle)]">
+              <div className="pr-3">
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">Auto-EQ Bass Dip</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Menurunkan bass lagu lama perlahan saat lagu baru masuk
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={settings.autoMixBassDip ?? true}
+                onChange={() => {
+                  const next = !(settings.autoMixBassDip ?? true);
+                  onUpdateSettings({ autoMixBassDip: next });
+                  onToast(next ? 'Auto-EQ Bass Dip aktif' : 'Auto-EQ Bass Dip mati');
+                }}
+                label="Aktifkan Auto-EQ Bass Dip"
+              />
+            </div>
           </div>
 
           {/* Kecepatan Putar (NEW) */}
@@ -1421,6 +1531,66 @@ export function SettingsPages({
                       </button>
                     );
                   })
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="auv-card rounded-[22px] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[13px] font-bold text-[var(--text-primary)]">
+                  Diagnosa Stream Audio Penuh
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                  Server: {getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : 'https://zynova-music.ai.studio')}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAudioDiagOpen((v) => !v)}
+                className="tap-press px-3 py-1 rounded-full bg-[var(--bg-elevated)] text-[11px] font-bold text-[var(--text-primary)] shrink-0 cursor-pointer"
+              >
+                {audioDiagOpen ? 'Tutup' : `Log (${audioDiags.length})`}
+              </button>
+            </div>
+            {audioDiagOpen && (
+              <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                {audioDiags.length === 0 ? (
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Belum ada catatan fallback atau gangguan stream.
+                  </p>
+                ) : (
+                  <>
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {audioDiags.slice(0, 8).map((d) => (
+                        <div
+                          key={d.id}
+                          className="rounded-xl bg-[var(--bg-elevated)] px-2.5 py-2 text-[11px] space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[var(--text-primary)] truncate">
+                              {d.trackTitle}
+                            </span>
+                            <span className="text-[10px] font-semibold text-amber-300 shrink-0 uppercase">
+                              {d.stage}
+                            </span>
+                          </div>
+                          <div className="text-[var(--text-secondary)] leading-snug">
+                            {d.detail}
+                            {d.host ? ` · ${d.host}` : ''}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => clearAudioDiagnostics()}
+                      className="tap-press text-[11px] font-semibold text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      Bersihkan catatan
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -3538,6 +3708,36 @@ export function SettingsPages({
                     </button>
                   );
                 })()}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !Boolean(settings.autoMixEnabled);
+                    onUpdateSettings({ autoMixEnabled: next });
+                    onToast(
+                      next
+                        ? `Auto-Mix aktif (${settings.autoMixCrossfadeSec ?? 4}d crossfade)`
+                        : 'Auto-Mix dimatikan'
+                    );
+                  }}
+                  className={`tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold cursor-pointer border ${
+                    settings.autoMixEnabled
+                      ? 'bg-[#1ed760]/18 border-[#1ed760]/55 text-[#1ed760]'
+                      : 'auv-card border-[var(--border-subtle)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Disc3 className="w-3.5 h-3.5" />
+                  <span>Auto-Mix {settings.autoMixEnabled ? 'ON' : 'OFF'}</span>
+                </button>
+                {onOpenDjExport && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenDjExport(pl.id)}
+                    className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#38bdf8]" />
+                    <span>Export DJ</span>
+                  </button>
+                )}
               </div>
             )}
           </div>

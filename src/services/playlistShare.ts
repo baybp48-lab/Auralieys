@@ -48,8 +48,7 @@ function fromBase64Url(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-const ZYNOVA_SHARED_APP_ORIGIN =
-  'https://ais-pre-i3fk3nhowpftwmyy4sk7y2-409187286390.asia-east1.run.app';
+const ZYNOVA_SHARED_APP_ORIGIN = 'https://zynova-music.ai.studio';
 
 function getAppOrigin(): string {
   if (typeof window === 'undefined') return ZYNOVA_SHARED_APP_ORIGIN;

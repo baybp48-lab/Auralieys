@@ -1370,18 +1370,28 @@ export function NowPlaying({
     [moments, track]
   );
 
-  // Dynamic codec badge text matching quality setting
+  // Dynamic codec badge text matching quality setting (honest Lossless/Hi-Res status)
   const codecBadge = (() => {
     const styleLabel = SOUND_STYLES.find((s) => s.id === settings.soundStyle)?.label;
+    const u = (track?.audioUrl || '').toLowerCase();
+    const tName = (track?.title || '').toLowerCase();
+    const isLosslessLocal =
+      Boolean(track?.isAiGenerated) ||
+      /\.(flac|wav|alac|aiff)(\?|#|$)/i.test(u) ||
+      (u.startsWith('blob:') && /\.(flac|wav|alac|aiff)/i.test(tName));
+
     const base =
       settings.pbQuality === 'Hi-Fi'
-        ? 'FLAC · 960 kbps'
+        ? isLosslessLocal
+          ? 'Lossless · Hi-Res'
+          : 'Stream HD · 320 kbps max'
         : settings.pbQuality === 'Jernih'
-        ? 'Opus · 256 kbps'
+        ? 'High · 320 kbps'
         : settings.pbQuality === 'Seimbang'
-        ? 'Opus · 134 kbps'
-        : 'AAC · 96 kbps';
-    return settings.soundStyle !== 'asli' && styleLabel ? `${styleLabel} · ${base.split(' · ')[1]}` : base;
+        ? 'Normal · 160 kbps'
+        : 'Low · 96 kbps';
+    const rateBit = base.split(' · ')[1] || base;
+    return settings.soundStyle !== 'asli' && styleLabel ? `${styleLabel} · ${rateBit}` : base;
   })();
 
   useEffect(() => {

@@ -36,8 +36,8 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-          node android-overlay/apply-overlay.mjs
           npx cap sync android
+          node android-overlay/apply-overlay.mjs
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug

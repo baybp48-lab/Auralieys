@@ -416,57 +416,116 @@ export function AudioFxTab({
         </div>
       </div>
 
-      {/* Transisi Crossfade & Gapless Playback */}
+      {/* Transisi Auto-Mix, Crossfade & Gapless Playback */}
       <div className="auv-card rounded-[22px] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
-              Transisi Lagu (Crossfade &amp; Gapless)
+              Auto-Mix &amp; Transisi Lagu
             </h2>
             <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Haluskan perpindahan lagu tanpa jeda sunyi
+              Haluskan perpindahan antar lagu ala DJ (Web Audio API)
             </p>
           </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !Boolean(settings.autoMixEnabled);
+                onUpdateSettings({ autoMixEnabled: next });
+                onToast(next ? 'Mode Auto-Mix aktif' : 'Mode Auto-Mix mati');
+              }}
+              className={`tap-press px-2.5 py-1.5 rounded-full text-[11px] font-extrabold border cursor-pointer ${
+                settings.autoMixEnabled
+                  ? 'bg-[#1ed760] border-[#1ed760] text-[#051b0c]'
+                  : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+              }`}
+            >
+              Auto-Mix {settings.autoMixEnabled ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !(settings.pbGapless ?? true);
+                onUpdateSettings({ pbGapless: next });
+                onToast(next ? 'Gapless Playback aktif' : 'Gapless Playback dimatikan');
+              }}
+              className={`tap-press px-2.5 py-1.5 rounded-full text-[11px] font-extrabold border cursor-pointer ${
+                settings.pbGapless ?? true
+                  ? 'bg-[#1ed760]/18 border-[#1ed760]/45 text-[#1ed760]'
+                  : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+              }`}
+            >
+              Gapless {settings.pbGapless ?? true ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2 p-3 rounded-2xl bg-[var(--bg-main)]/65 border border-[var(--border-subtle)]">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-[var(--text-primary)]">Crossfade Auto-Mix (0–10 detik)</span>
+            <span className="font-extrabold text-[#1ed760] tabular-nums">
+              {settings.autoMixCrossfadeSec ?? 4} detik
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={10}
+            step={1}
+            value={settings.autoMixCrossfadeSec ?? 4}
+            aria-label="Crossfade Auto-Mix"
+            onChange={(e) =>
+              onUpdateSettings({
+                autoMixCrossfadeSec: Number(e.target.value),
+                autoMixEnabled: Number(e.target.value) > 0 ? true : settings.autoMixEnabled,
+              })
+            }
+            className="auv-range w-full"
+          />
           <button
             type="button"
             onClick={() => {
-              const next = !(settings.pbGapless ?? true);
-              onUpdateSettings({ pbGapless: next });
-              onToast(next ? 'Gapless Playback aktif' : 'Gapless Playback dimatikan');
+              const next = !(settings.autoMixBassDip ?? true);
+              onUpdateSettings({ autoMixBassDip: next });
+              onToast(next ? 'Auto-EQ Bass Dip aktif' : 'Auto-EQ Bass Dip dimatikan');
             }}
-            className={`tap-press px-3 py-1.5 rounded-full text-[11px] font-extrabold border cursor-pointer shrink-0 ${
-              settings.pbGapless ?? true
-                ? 'bg-[#1ed760]/18 border-[#1ed760]/45 text-[#1ed760]'
-                : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+            className={`tap-press w-full flex items-center justify-between px-3 py-2 rounded-xl text-[11.5px] font-bold border cursor-pointer ${
+              settings.autoMixBassDip ?? true
+                ? 'bg-[#1ed760]/14 border-[#1ed760]/40 text-[#1ed760]'
+                : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
             }`}
           >
-            Gapless {settings.pbGapless ?? true ? 'ON' : 'OFF'}
+            <span>Auto-EQ Dip (turunkan bass lagu lama saat transisi)</span>
+            <span>{(settings.autoMixBassDip ?? true) ? 'Aktif' : 'Mati'}</span>
           </button>
         </div>
 
-        <div className="grid grid-cols-5 gap-1.5">
-          {(['Mati', '3 detik', '6 detik', '9 detik', '12 detik'] as const).map((opt) => {
-            const active = settings.pbCrossfade === opt;
-            const short = opt === 'Mati' ? 'Off' : opt.replace(' detik', 'd');
-            return (
-              <button
-                key={opt}
-                type="button"
-                onClick={() => {
-                  onUpdateSettings({ pbCrossfade: opt });
-                  onToast(opt === 'Mati' ? 'Crossfade dimatikan' : `Crossfade antar lagu: ${opt}`);
-                }}
-                className={`tap-press py-2 rounded-xl text-xs font-bold border cursor-pointer tabular-nums ${
-                  active
-                    ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
-                    : 'bg-[var(--bg-main)] text-[var(--text-primary)] border-[var(--border-subtle)]'
-                }`}
-              >
-                {short}
-              </button>
-            );
-          })}
-        </div>
+        {!settings.autoMixEnabled && (
+          <div className="grid grid-cols-5 gap-1.5">
+            {(['Mati', '3 detik', '6 detik', '9 detik', '12 detik'] as const).map((opt) => {
+              const active = settings.pbCrossfade === opt;
+              const short = opt === 'Mati' ? 'Off' : opt.replace(' detik', 'd');
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({ pbCrossfade: opt });
+                    onToast(opt === 'Mati' ? 'Crossfade dimatikan' : `Crossfade antar lagu: ${opt}`);
+                  }}
+                  className={`tap-press py-2 rounded-xl text-xs font-bold border cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
+                      : 'bg-[var(--bg-main)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  {short}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Mixer Suara Alam Estetik */}

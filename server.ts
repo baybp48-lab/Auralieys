@@ -714,11 +714,14 @@ async function startServer() {
     } else {
       res.setHeader('Access-Control-Allow-Origin', '*');
     }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, Authorization, Accept');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Range, Authorization, Accept, Origin, X-Requested-With'
+    );
     res.setHeader(
       'Access-Control-Expose-Headers',
-      'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Zynova-Duration'
+      'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Zynova-Duration, X-Zynova-Audio-Source'
     );
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     if (req.method === 'OPTIONS') {
@@ -3714,6 +3717,145 @@ async function startServer() {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Gagal membuat komposisi lagu AI.';
       res.status(502).json({ error: message });
+    }
+  });
+
+  // 10b. AI Playlist Generator endpoint (curates playlist title, description, and search queries via Gemini + fallback)
+  app.post('/api/ai/generate-playlist', async (req, res) => {
+    const body = (req.body || {}) as {
+      prompt?: string;
+      targetCount?: number;
+    };
+
+    const prompt = String(body.prompt || '').trim().slice(0, 400);
+    const targetCount = Math.min(24, Math.max(4, Math.round(Number(body.targetCount) || 12)));
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Tuliskan suasana, aktivitas, atau genre playlist yang diinginkan.' });
+      return;
+    }
+
+    const buildFallbackPlan = (rawPrompt: string) => {
+      const low = rawPrompt.toLowerCase();
+      if (/(ngoding|coding|begadang|belajar|study|fokus|kerja|skripsi)/.test(low)) {
+        return {
+          title: 'Fokus Malam & Ngoding',
+          description: `Kurasi beat lo-fi, instrumental hangat, dan synth tenang untuk menemani "${rawPrompt}".`,
+          moodTag: 'Fokus & Santai',
+          searchQueries: ['lofi chill beats', 'chillhop instrumental study', 'ambient synth focus', 'piano lofi night'],
+        };
+      }
+      if (/(gym|olahraga|lari|workout|lari|angkat|bakar|cardio|energ|semangat)/.test(low)) {
+        return {
+          title: 'Pump Energi & Gym',
+          description: `Beat cepat dan bass bertenaga pilihan untuk "${rawPrompt}".`,
+          moodTag: 'Energi Tinggi',
+          searchQueries: ['workout edm hits', 'brazilian phonk gym', 'high energy electro house', 'running workout music'],
+        };
+      }
+      if (/(galau|sedih|hujan|malam|senja|patah|rindu|nangis)/.test(low)) {
+        return {
+          title: 'Rintik Malam & Senja',
+          description: `Lagu akustik dan pop melankolis yang pas untuk "${rawPrompt}".`,
+          moodTag: 'Galau & Syahdu',
+          searchQueries: ['galau indonesia populer', 'indie akustik indonesia', 'lagu sedih indonesia', 'acoustic ballad night'],
+        };
+      }
+      if (/(game|gaming|mabar|push|phonk|drift|mobil|nyetir)/.test(low)) {
+        return {
+          title: 'Neon Drive & Phonk',
+          description: `Drift phonk dan bass nendang buat menemani "${rawPrompt}".`,
+          moodTag: 'Adrenalin',
+          searchQueries: ['drift phonk', 'brazilian phonk', 'synthwave night drive', 'gaming bass music'],
+        };
+      }
+      if (/(tidur|sleep|rebahan|santai|kopi|kafe|pagi)/.test(low)) {
+        return {
+          title: 'Kafe Santai & Adem',
+          description: `Pilihan musik ringan dan akustik santai sesuai permintaan "${rawPrompt}".`,
+          moodTag: 'Santai',
+          searchQueries: ['acoustic chill cafe', 'indie pop chill indonesia', 'jazz bossa nova relax', 'lofi acoustic'],
+        };
+      }
+      const cleanWords = rawPrompt
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .slice(0, 4)
+        .join(' ');
+      return {
+        title: `Mix: ${cleanWords || 'Pilihan AI'}`,
+        description: `Playlist khusus Zynova yang disusun otomatis untuk "${rawPrompt}".`,
+        moodTag: 'Kustom AI',
+        searchQueries: [
+          rawPrompt.slice(0, 70),
+          `${cleanWords} musik populer`,
+          `${cleanWords} hits`,
+        ].filter(Boolean),
+      };
+    };
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.json({ ...buildFallbackPlan(prompt), targetCount, source: 'fallback' });
+      return;
+    }
+
+    const systemInstruction = [
+      'Kamu adalah kurator musik profesional untuk aplikasi pemutar musik Zynova.',
+      'Tugasmu adalah menyusun rencana playlist berdasarkan permintaan pengguna dalam bahasa Indonesia maupun Inggris.',
+      'Hasilkan JSON dengan:',
+      '- title: judul playlist yang catchy, singkat (2-5 kata), berbahasa Indonesia (atau campuran natural).',
+      '- description: deskripsi singkat 1 kalimat (maks 130 karakter) yang menjelaskan vibe playlist.',
+      '- moodTag: 1-2 kata label mood (misal "Fokus Santai", "Energi Gym", "Indie Senja").',
+      '- searchQueries: array berisi 3 sampai 5 kata kunci pencarian lagu/artis/genre yang sangat efektif untuk mencari lagu nyata di katalog musik (misal "lofi chill beats", "tulus pamit", "workout phonk", "nadhif basalamah").',
+    ].join('\n');
+
+    try {
+      const interaction = await runResilientAiText(ai, {
+        system_instruction: systemInstruction,
+        input: `Buatkan playlist untuk permintaan: "${prompt}" (target sekitar ${targetCount} lagu).`,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              description: { type: 'string' },
+              moodTag: { type: 'string' },
+              searchQueries: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+            },
+            required: ['title', 'description', 'moodTag', 'searchQueries'],
+          },
+        },
+      });
+
+      const raw = (interaction.output_text || '').trim();
+      const parsed = parseAiJsonObject(raw);
+      const fallback = buildFallbackPlan(prompt);
+      const queries = Array.isArray(parsed?.searchQueries)
+        ? parsed!.searchQueries
+            .map((q) => String(q || '').trim().slice(0, 80))
+            .filter((q) => q.length >= 2)
+            .slice(0, 5)
+        : [];
+
+      res.json({
+        title: String(parsed?.title || fallback.title).trim().slice(0, 60) || fallback.title,
+        description: String(parsed?.description || fallback.description).trim().slice(0, 160) || fallback.description,
+        moodTag: String(parsed?.moodTag || fallback.moodTag).trim().slice(0, 32) || fallback.moodTag,
+        searchQueries: queries.length > 0 ? queries : fallback.searchQueries,
+        targetCount,
+        source: parsed ? 'ai' : 'fallback',
+      });
+    } catch {
+      res.json({ ...buildFallbackPlan(prompt), targetCount, source: 'fallback' });
     }
   });
 
