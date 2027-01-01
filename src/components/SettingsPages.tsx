@@ -51,6 +51,9 @@ import {
   BookmarkPlus,
   Video,
   ListMusic,
+  SkipBack,
+  SkipForward,
+  RefreshCw,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
 import { AUDIO_QUALITY_META, formatTime, SOUND_STYLES } from '../data';
@@ -152,6 +155,9 @@ interface SettingsPagesProps {
   onGoogleSignIn: () => void;
   onGoogleSignOut: () => void;
   onSyncCloudNow: () => void;
+  onOpenUpdateModal?: () => void;
+  updateAvailable?: boolean;
+  appVersion?: string;
   onToast: (msg: string) => void;
 }
 
@@ -270,6 +276,9 @@ export function SettingsPages({
   onGoogleSignIn,
   onGoogleSignOut,
   onSyncCloudNow,
+  onOpenUpdateModal,
+  updateAvailable,
+  appVersion,
   onToast,
 }: SettingsPagesProps) {
   const [setSearch, setSetSearch] = useState('');
@@ -299,6 +308,7 @@ export function SettingsPages({
 
   const [overlayGranted, setOverlayGranted] = useState(false);
   const [pipActive, setPipActive] = useState(false);
+  const [diPreviewExpanded, setDiPreviewExpanded] = useState(false);
   const [audioDiagOpen, setAudioDiagOpen] = useState(false);
   const [audioDiags, setAudioDiags] = useState<AudioDiagnosticEntry[]>(() => getAudioDiagnostics());
   const nativeOverlayAvailable = isNativeOverlaySupported();
@@ -1060,6 +1070,25 @@ export function SettingsPages({
                             onClick={onOpenAi}
                           />
                         )}
+                        {onOpenUpdateModal &&
+                          show('pembaruan update versi apk catatan rilis changelog') && (
+                            <SettingsRow
+                              icon={RefreshCw}
+                              iconTone={
+                                updateAvailable
+                                  ? 'bg-[#1ed760]/18 border-[#1ed760]/35 text-[#1ed760]'
+                                  : 'bg-sky-500/12 border-sky-500/20 text-sky-400'
+                              }
+                              title="Pembaruan & Catatan Rilis"
+                              subtitle={
+                                updateAvailable
+                                  ? 'Versi baru tersedia — ketuk untuk lihat & update'
+                                  : 'Cek versi terbaru & lihat daftar perbaikan'
+                              }
+                              value={updateAvailable ? 'Ada Update' : `v${appVersion || '2.4.0'}`}
+                              onClick={onOpenUpdateModal}
+                            />
+                          )}
                         {show('umum bahasa info') && (
                           <SettingsRow
                             icon={Globe}
@@ -2043,200 +2072,547 @@ export function SettingsPages({
     );
   }
 
-  // H. DYNAMIC ISLAND
+  // H. DYNAMIC ISLAND (iPhone-style aesthetic & full live customization)
   if (subPage === 'island') {
-    const activeStyle = DI_STYLES.find((s) => s.id === settings.diStyle) || DI_STYLES[4];
+    const isLight =
+      settings.diPlain === 'Putih' ||
+      (settings.diStyle === 'siang' && settings.diPlain !== 'Hitam');
+    const accent =
+      settings.diColorMode === 'Sampul' && currentTrack?.c1
+        ? currentTrack.c1
+        : settings.diColorMode === 'Kustom'
+        ? settings.diAccentColor || '#1ed760'
+        : settings.diStyle === 'senja'
+        ? '#ff6b35'
+        : settings.diStyle === 'embun'
+        ? '#22d3ee'
+        : settings.diStyle === 'kristal'
+        ? '#a5f3fc'
+        : settings.diStyle === 'siang'
+        ? '#10b981'
+        : settings.diAccentColor || '#1ed760';
+
+    const opacityPct = Math.max(60, Math.min(100, settings.diOpacity ?? 96));
+    const offsetY = Math.max(4, Math.min(64, settings.diOffsetY ?? 12));
+    const showBars = settings.diShowBars ?? true;
+    const showProgress = settings.diShowProgress ?? true;
+
+    const previewBg = isLight
+      ? 'linear-gradient(180deg, #ffffff 0%, #ececf2 100%)'
+      : settings.diStyle === 'senja'
+      ? 'linear-gradient(180deg, #1e0f18 0%, #0b0a12 100%)'
+      : settings.diStyle === 'embun'
+      ? 'linear-gradient(180deg, #0a1d24 0%, #050b0e 100%)'
+      : settings.diStyle === 'kristal'
+      ? 'linear-gradient(180deg, rgba(30,34,45,0.88) 0%, rgba(12,14,20,0.92) 100%)'
+      : 'linear-gradient(180deg, #0c0c0f 0%, #030305 100%)';
+
+    const borderCol =
+      settings.diGlow === 'Mati'
+        ? isLight
+          ? 'rgba(0,0,0,0.14)'
+          : 'rgba(255,255,255,0.12)'
+        : settings.diGlow === 'Cerah'
+        ? accent
+        : `${accent}78`;
+
+    const glowShadow =
+      settings.diGlow === 'Mati'
+        ? '0 14px 36px rgba(0,0,0,0.55)'
+        : settings.diGlow === 'Cerah'
+        ? `0 16px 38px rgba(0,0,0,0.6), 0 0 24px ${accent}52`
+        : `0 16px 38px rgba(0,0,0,0.6), 0 0 12px ${accent}2b`;
+
+    const widthCls =
+      settings.diSize === 'Kecil'
+        ? 'w-[192px]'
+        : settings.diSize === 'Lebar'
+        ? 'w-[282px]'
+        : 'w-[238px]';
+
+    const accentSwatches = ['#1ed760', '#38bdf8', '#ff6b35', '#a78bfa', '#f43f5e', '#facc15'];
+
     return (
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 50% 0%, #06b6d4, transparent 58%), radial-gradient(circle at 80% 10%, #ff6b35, transparent 52%)" />
-        <Header title="Dynamic Island" subtitle="Hanya tampil di luar APK saat memutar lagu" />
+        <Header title="Dynamic Island" subtitle="Desain iPhone · tampil di luar APK saat memutar lagu" />
         <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
           <div className="w-full max-w-3xl mx-auto space-y-5">
-          <div className="rounded-[26px] border border-white/15 bg-gradient-to-b from-[#1e1e26] to-[#0d0d11] px-4 py-6 flex flex-col items-center gap-3 shadow-[0_20px_48px_rgba(0,0,0,0.45)]">
-            <div
-              className={`flex items-center gap-2.5 px-3 py-2 rounded-full border shadow-xl min-w-[235px] max-w-[295px] transition-all ${activeStyle.cls}`}
-            >
-              {currentTrack?.cover ? (
-                <img
-                  src={currentTrack.cover}
-                  alt={currentTrack.title}
-                  referrerPolicy="no-referrer"
-                  className={`w-6 h-6 object-cover shrink-0 ${
-                    settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-md'
-                  }`}
-                />
-              ) : (
-                <span
-                  className={`w-6 h-6 bg-[#1ed760]/25 text-[#1ed760] flex items-center justify-center shrink-0 ${
-                    settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-md'
-                  }`}
-                >
-                  <Music2 className="w-3.5 h-3.5" />
-                </span>
-              )}
-              <span className="text-xs font-bold flex-1 truncate">
-                {currentTrack
-                  ? settings.diCapsuleText === 'Artis'
-                    ? currentTrack.artist
-                    : currentTrack.title
-                  : 'Zynova'}
-              </span>
-              <WaveformDots active={isPlaying} color="#ff6b35" />
-            </div>
-            <p className="text-[11px] text-zinc-400 text-center">
-              Pratinjau kapsul — hanya tampil di luar APK saat lagu diputar
-            </p>
-          </div>
+            {/* Interactive iPhone Status-Bar Live Preview */}
+            <div className="rounded-[28px] border border-white/12 bg-gradient-to-b from-[#171922] via-[#0d0e14] to-[#08090d] px-4 pt-3.5 pb-5 shadow-[0_22px_52px_rgba(0,0,0,0.5)]">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-400 px-2 mb-3">
+                <span className="tabular-nums">09:41</span>
+                <div className="inline-flex items-center gap-1 bg-white/8 border border-white/10 rounded-full p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setDiPreviewExpanded(false)}
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-colors ${
+                      !diPreviewExpanded ? 'bg-white text-black' : 'text-zinc-300'
+                    }`}
+                  >
+                    Kapsul
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDiPreviewExpanded(true)}
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-colors ${
+                      diPreviewExpanded ? 'bg-white text-black' : 'text-zinc-300'
+                    }`}
+                  >
+                    Kartu
+                  </button>
+                </div>
+                <span>5G</span>
+              </div>
 
-          <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[var(--text-primary)]">
-                  Dynamic Island di luar APK
-                </div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  Tidak ditampilkan di dalam layar aplikasi Zynova
-                </div>
-              </div>
-              <ToggleSwitch
-                checked={settings.diEnabled}
-                onChange={() => onUpdateSettings({ diEnabled: !settings.diEnabled })}
-                label="Aktifkan Dynamic Island di luar APK"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                if (nativeOverlayAvailable) {
-                  const granted = await requestOverlayPermission();
-                  setOverlayGranted(granted);
-                  onToast(
-                    granted
-                      ? 'Izin tampil di atas game aktif! Dynamic Island tetap muncul saat keluar app.'
-                      : 'Aktifkan izin "Tampil di atas aplikasi lain" untuk Zynova.'
-                  );
-                  return;
-                }
-                const res = await toggleFloatingPipIsland();
-                if (res === 'opened') {
-                  setPipActive(true);
-                  onToast('Kapsul mengambang aktif! Tetap tampil saat pindah tab.');
-                } else if (res === 'closed') {
-                  setPipActive(false);
-                  onToast('Kapsul mengambang ditutup');
-                } else {
-                  onToast('Browser ini belum mendukung PiP — instal APK untuk overlay di atas game.');
-                }
-              }}
-              className="tap-press w-full flex items-center justify-between gap-3 px-4 py-3.5 cursor-pointer text-left"
-            >
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[var(--text-primary)]">
-                  {nativeOverlayAvailable
-                    ? 'Tampil di atas game & app lain'
-                    : 'Kapsul mengambang di luar app'}
-                </div>
-                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
-                  {nativeOverlayAvailable
-                    ? overlayGranted
-                      ? 'Overlay sistem aktif — geser kapsul bebas, ketuk untuk kontrol lagu.'
-                      : 'Ketuk untuk buka izin "Display over other apps" Android.'
-                    : pipSupported
-                    ? 'Buka jendela mini Dynamic Island (PiP) atau instal APK untuk overlay di atas game.'
-                    : 'Overlay di atas game Android tersedia otomatis pada versi APK.'}
-                </div>
-              </div>
-              <span
-                className={`text-xs font-bold shrink-0 px-2.5 py-1 rounded-full ${
-                  nativeOverlayAvailable
-                    ? overlayGranted
-                      ? 'bg-[#1ed760]/18 text-[#1ed760]'
-                      : 'bg-amber-400/20 text-amber-300'
-                    : pipActive
-                    ? 'bg-[#1ed760]/18 text-[#1ed760]'
-                    : 'bg-sky-500/18 text-sky-300'
-                }`}
+              <div
+                className="flex flex-col items-center transition-all duration-200"
+                style={{ paddingTop: Math.min(24, Math.max(0, Math.round(offsetY * 0.35))) }}
               >
-                {nativeOverlayAvailable
-                  ? overlayGranted
-                    ? 'Aktif'
-                    : 'Beri Izin'
-                  : pipActive
-                  ? 'Tutup PiP'
-                  : pipSupported
-                  ? 'Buka PiP'
-                  : 'APK'}
-              </span>
-            </button>
-          </div>
-
-          <div>
-            <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
-              Gaya Kapsul
-            </div>
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {DI_STYLES.map((st) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({ diStyle: st.id })}
-                  className={`tap-press px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer border ${
-                    settings.diStyle === st.id
-                      ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
-                      : 'bg-[var(--bg-card)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setDiPreviewExpanded((v) => !v)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') setDiPreviewExpanded((v) => !v);
+                  }}
+                  style={{
+                    background: previewBg,
+                    opacity: opacityPct / 100,
+                    borderColor: borderCol,
+                    boxShadow: glowShadow,
+                    borderWidth: settings.diGlow === 'Cerah' ? 1.5 : 1,
+                    backdropFilter: settings.diGlass === 'Bening' ? 'blur(14px)' : 'blur(26px)',
+                  }}
+                  className={`cursor-pointer border transition-all duration-300 ${
+                    diPreviewExpanded
+                      ? `${
+                          settings.diCardMode === 'Ringkas' ? 'w-[280px]' : 'w-full max-w-[320px]'
+                        } rounded-[28px] p-4`
+                      : `${widthCls} rounded-full px-3 py-2`
                   }`}
                 >
-                  {st.label}
+                  {!diPreviewExpanded ? (
+                    <div className="flex items-center gap-2.5">
+                      {currentTrack?.cover ? (
+                        <img
+                          src={currentTrack.cover}
+                          alt={currentTrack.title}
+                          referrerPolicy="no-referrer"
+                          className={`w-6 h-6 object-cover shrink-0 ${
+                            settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-md'
+                          }`}
+                        />
+                      ) : (
+                        <span
+                          className={`w-6 h-6 flex items-center justify-center shrink-0 ${
+                            settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-md'
+                          }`}
+                          style={{ backgroundColor: `${accent}33`, color: accent }}
+                        >
+                          <Music2 className="w-3.5 h-3.5" />
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-[12px] font-bold truncate leading-tight ${
+                            isLight ? 'text-zinc-900' : 'text-white'
+                          }`}
+                        >
+                          {currentTrack
+                            ? settings.diCapsuleText === 'Artis'
+                              ? currentTrack.artist
+                              : currentTrack.title
+                            : 'Zynova'}
+                        </div>
+                        {settings.diSize === 'Lebar' && (
+                          <div
+                            className={`text-[9.5px] truncate leading-tight ${
+                              isLight ? 'text-zinc-600' : 'text-zinc-400'
+                            }`}
+                          >
+                            {currentTrack?.artist || 'Siap memutar'}
+                          </div>
+                        )}
+                      </div>
+                      {showBars && (
+                        <div className="flex items-center gap-[2.5px] h-4 shrink-0">
+                          {[0.45, 0.95, 0.65, 1, 0.5].map((h, i) => (
+                            <span
+                              key={i}
+                              className="w-[3px] rounded-full transition-all"
+                              style={{
+                                height: `${Math.round((isPlaying ? h : 0.28) * 14)}px`,
+                                backgroundColor: isPlaying
+                                  ? accent
+                                  : isLight
+                                  ? 'rgba(0,0,0,0.3)'
+                                  : 'rgba(255,255,255,0.35)',
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-3">
+                        {currentTrack?.cover ? (
+                          <img
+                            src={currentTrack.cover}
+                            alt={currentTrack.title}
+                            referrerPolicy="no-referrer"
+                            className={`w-12 h-12 object-cover shrink-0 shadow-md ${
+                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-xl'
+                            }`}
+                          />
+                        ) : (
+                          <span
+                            className={`w-12 h-12 flex items-center justify-center shrink-0 ${
+                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-xl'
+                            }`}
+                            style={{ backgroundColor: `${accent}30`, color: accent }}
+                          >
+                            <Music2 className="w-5 h-5" />
+                          </span>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`text-[14px] font-bold truncate leading-tight ${
+                              isLight ? 'text-zinc-900' : 'text-white'
+                            }`}
+                          >
+                            {currentTrack?.title || 'Lagu Zynova'}
+                          </div>
+                          <div
+                            className={`text-[11.5px] truncate mt-0.5 ${
+                              isLight ? 'text-zinc-600' : 'text-zinc-400'
+                            }`}
+                          >
+                            {currentTrack?.artist || 'Siap memutar'}
+                          </div>
+                        </div>
+                        <span
+                          className="px-2.5 py-1 rounded-full text-[10.5px] font-bold shrink-0"
+                          style={{ backgroundColor: accent, color: '#06130b' }}
+                        >
+                          Buka
+                        </span>
+                      </div>
+
+                      {showProgress && settings.diCardMode !== 'Ringkas' && (
+                        <div className="flex items-center gap-2 text-[10px] font-mono tabular-nums">
+                          <span className={isLight ? 'text-zinc-600' : 'text-zinc-400'}>1:14</span>
+                          <div
+                            className={`flex-1 h-1 rounded-full overflow-hidden ${
+                              isLight ? 'bg-black/15' : 'bg-white/20'
+                            }`}
+                          >
+                            <div
+                              className="h-full rounded-full w-[42%]"
+                              style={{ backgroundColor: accent }}
+                            />
+                          </div>
+                          <span className={isLight ? 'text-zinc-600' : 'text-zinc-400'}>-2:04</span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-center gap-3">
+                        <span
+                          className={`w-9 h-9 rounded-full flex items-center justify-center ${
+                            isLight ? 'bg-black/10 text-zinc-900' : 'bg-white/12 text-white'
+                          }`}
+                        >
+                          <SkipBack className="w-4 h-4 fill-current" />
+                        </span>
+                        <span
+                          className="w-11 h-11 rounded-full flex items-center justify-center shadow-lg"
+                          style={{ backgroundColor: accent, color: '#06130b' }}
+                        >
+                          {isPlaying ? (
+                            <Pause className="w-5 h-5 fill-current" />
+                          ) : (
+                            <Play className="w-5 h-5 fill-current ml-0.5" />
+                          )}
+                        </span>
+                        <span
+                          className={`w-9 h-9 rounded-full flex items-center justify-center ${
+                            isLight ? 'bg-black/10 text-zinc-900' : 'bg-white/12 text-white'
+                          }`}
+                        >
+                          <SkipForward className="w-4 h-4 fill-current" />
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-[11px] text-zinc-400 text-center mt-4">
+                Ketuk pratinjau untuk berganti mode · perubahan langsung tersinkron ke APK
+              </p>
+            </div>
+
+            {/* Activation & Overlay Permission */}
+            <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                    Dynamic Island di luar APK
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Otomatis muncul saat lagu diputar dan kamu keluar aplikasi
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.diEnabled}
+                  onChange={() => onUpdateSettings({ diEnabled: !settings.diEnabled })}
+                  label="Aktifkan Dynamic Island di luar APK"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (nativeOverlayAvailable) {
+                    const granted = await requestOverlayPermission();
+                    setOverlayGranted(granted);
+                    onToast(
+                      granted
+                        ? 'Izin tampil di atas app aktif! Dynamic Island siap muncul.'
+                        : 'Aktifkan izin "Tampil di atas aplikasi lain" untuk Zynova.'
+                    );
+                    return;
+                  }
+                  const res = await toggleFloatingPipIsland();
+                  if (res === 'opened') {
+                    setPipActive(true);
+                    onToast('Kapsul mengambang aktif!');
+                  } else if (res === 'closed') {
+                    setPipActive(false);
+                    onToast('Kapsul mengambang ditutup');
+                  } else {
+                    onToast('Overlay di atas app lain tersedia otomatis pada versi APK.');
+                  }
+                }}
+                className="tap-press w-full flex items-center justify-between gap-3 px-4 py-3.5 cursor-pointer text-left"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                    {nativeOverlayAvailable
+                      ? 'Tampil di atas game & app lain'
+                      : 'Kapsul mengambang di luar app'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                    {nativeOverlayAvailable
+                      ? overlayGranted
+                        ? 'Overlay sistem aktif — geser kapsul bebas, ketuk untuk membuka kartu.'
+                        : 'Ketuk untuk buka izin "Display over other apps" Android.'
+                      : pipSupported
+                      ? 'Buka jendela mini Dynamic Island (PiP) atau instal APK.'
+                      : 'Overlay di atas game Android tersedia pada versi APK.'}
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-bold shrink-0 px-2.5 py-1 rounded-full ${
+                    nativeOverlayAvailable
+                      ? overlayGranted
+                        ? 'bg-[#1ed760]/18 text-[#1ed760]'
+                        : 'bg-amber-400/20 text-amber-300'
+                      : pipActive
+                      ? 'bg-[#1ed760]/18 text-[#1ed760]'
+                      : 'bg-sky-500/18 text-sky-300'
+                  }`}
+                >
+                  {nativeOverlayAvailable
+                    ? overlayGranted
+                      ? 'Aktif'
+                      : 'Beri Izin'
+                    : pipActive
+                    ? 'Tutup PiP'
+                    : pipSupported
+                    ? 'Buka PiP'
+                    : 'APK'}
+                </span>
+              </button>
+            </div>
+
+            {/* Style Presets */}
+            <div>
+              <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
+                Gaya Kapsul
+              </div>
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {DI_STYLES.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ diStyle: st.id })}
+                    className={`tap-press px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer border ${
+                      settings.diStyle === st.id
+                        ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760]'
+                        : 'bg-[var(--bg-card)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Accent Color Swatches (for Kustom or fallback) */}
+            <div className="auv-card rounded-[22px] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-[var(--text-primary)]">Warna Aksen Kustom</span>
+                <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                  {settings.diColorMode === 'Sampul' ? 'Otomatis dari sampul' : settings.diColorMode}
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                {accentSwatches.map((hex) => {
+                  const active = (settings.diAccentColor || '#1ed760').toLowerCase() === hex;
+                  return (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ diAccentColor: hex, diColorMode: 'Kustom' })
+                      }
+                      aria-label={`Warna aksen ${hex}`}
+                      className={`w-8 h-8 rounded-full cursor-pointer transition-transform ${
+                        active ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-[var(--bg-card)]' : ''
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Position, Opacity & Visual Elements */}
+            <div className="auv-card rounded-[22px] p-4 space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[13px]">
+                  <span className="font-semibold text-[var(--text-primary)]">Jarak dari Atas</span>
+                  <span className="text-xs font-bold text-[#1ed760] tabular-nums">{offsetY} px</span>
+                </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={64}
+                  step={2}
+                  value={offsetY}
+                  onChange={(e) => onUpdateSettings({ diOffsetY: Number(e.target.value) })}
+                  className="auv-range"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[13px]">
+                  <span className="font-semibold text-[var(--text-primary)]">Transparansi Kapsul</span>
+                  <span className="text-xs font-bold text-[#1ed760] tabular-nums">{opacityPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={60}
+                  max={100}
+                  step={2}
+                  value={opacityPct}
+                  onChange={(e) => onUpdateSettings({ diOpacity: Number(e.target.value) })}
+                  className="auv-range"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">Bar Visualizer</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">5 batang animasi di sisi kanan kapsul</div>
+                </div>
+                <ToggleSwitch
+                  checked={showBars}
+                  onChange={() => onUpdateSettings({ diShowBars: !showBars })}
+                  label="Tampilkan bar visualizer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">Progress Bar Kartu</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">Garis waktu &amp; durasi saat kartu dibuka</div>
+                </div>
+                <ToggleSwitch
+                  checked={showProgress}
+                  onChange={() => onUpdateSettings({ diShowProgress: !showProgress })}
+                  label="Tampilkan progress bar"
+                />
+              </div>
+            </div>
+
+            {/* Detailed Customization Options */}
+            <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+              {(
+                [
+                  ['Permukaan', 'diPlain', ['Hitam', 'Putih', 'Otomatis']],
+                  ['Kaca', 'diGlass', ['Buram', 'Bening']],
+                  ['Sumber warna', 'diColorMode', ['Sampul', 'Gradasi', 'Kustom']],
+                  ['Cahaya tepi', 'diGlow', ['Lembut', 'Cerah', 'Mati']],
+                  ['Teks kapsul', 'diCapsuleText', ['Judul', 'Artis']],
+                  ['Mode kartu', 'diCardMode', ['Kartu', 'Ringkas']],
+                  ['Bentuk sampul', 'diCoverShape', ['Lingkaran', 'Kotak']],
+                  ['Ukuran kapsul', 'diSize', ['Kecil', 'Sedang', 'Lebar']],
+                  ['Aksi ketuk', 'diTouch', ['Buka kartu', 'Jeda / Putar']],
+                ] as const
+              ).map(([label, key, opts]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => onUpdateSettings({ [key]: cycleVal(settings[key], [...opts]) })}
+                  className="tap-press w-full flex items-center justify-between px-4 py-3.5 cursor-pointer"
+                >
+                  <span className="text-sm font-semibold text-[var(--text-primary)]">{label}</span>
+                  <span className="text-xs font-semibold text-[#1ed760]">{settings[key]}</span>
                 </button>
               ))}
             </div>
-          </div>
 
-          <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-            {(
-              [
-                ['Polos', 'diPlain', ['Hitam', 'Putih', 'Otomatis']],
-                ['Kaca', 'diGlass', ['Buram', 'Bening']],
-                ['Warna', 'diColorMode', ['Sampul', 'Gradasi']],
-                ['Cahaya tepi', 'diGlow', ['Lembut', 'Cerah', 'Mati']],
-                ['Teks kapsul', 'diCapsuleText', ['Judul', 'Artis']],
-                ['Mode kartu', 'diCardMode', ['Kartu', 'Ringkas']],
-                ['Bentuk sampul', 'diCoverShape', ['Kotak', 'Lingkaran']],
-                ['Ukuran kapsul', 'diSize', ['Sedang', 'Kecil', 'Lebar']],
-                ['Aksi sentuh', 'diTouch', ['Buka kartu', 'Jeda / Putar']],
-              ] as const
-            ).map(([label, key, opts]) => (
+            <div className="grid grid-cols-2 gap-2.5">
               <button
-                key={key}
                 type="button"
-                onClick={() => onUpdateSettings({ [key]: cycleVal(settings[key], [...opts]) })}
-                className="tap-press w-full flex items-center justify-between px-4 py-3.5 cursor-pointer"
+                onClick={() => {
+                  onUpdateSettings({
+                    diEnabled: true,
+                    diStyle: 'malam',
+                    diPlain: 'Hitam',
+                    diGlass: 'Buram',
+                    diColorMode: 'Sampul',
+                    diGlow: 'Lembut',
+                    diCapsuleText: 'Judul',
+                    diCardMode: 'Kartu',
+                    diCoverShape: 'Lingkaran',
+                    diSize: 'Sedang',
+                    diTouch: 'Buka kartu',
+                    diOffsetY: 12,
+                    diOpacity: 96,
+                    diShowProgress: true,
+                    diShowBars: true,
+                    diAccentColor: '#1ed760',
+                  });
+                  onToast('Dynamic Island diatur ulang ke gaya iPhone default');
+                }}
+                className="tap-press py-3 rounded-full auv-card text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
               >
-                <span className="text-sm font-semibold text-[var(--text-primary)]">{label}</span>
-                <span className="text-xs font-semibold text-[#1ed760]">{settings[key]}</span>
+                Atur ulang
               </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                onUpdateSettings({ diEnabled: true, diStyle: 'senja', diCapsuleText: 'Judul' });
-                onToast('Dynamic Island diatur ulang');
-              }}
-              className="tap-press py-3 rounded-full auv-card text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-            >
-              Atur ulang
-            </button>
-            <button
-              type="button"
-              onClick={() => onToast('Widget Zynova 4×2 siap ditambahkan')}
-              className="tap-press py-3 rounded-full bg-[var(--text-primary)] text-[var(--bg-main)] text-xs font-bold cursor-pointer"
-            >
-              Tambah widget
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiPreviewExpanded((v) => !v);
+                  onToast('Tampilan pratinjau diganti');
+                }}
+                className="tap-press py-3 rounded-full bg-[var(--text-primary)] text-[var(--bg-main)] text-xs font-bold cursor-pointer"
+              >
+                {diPreviewExpanded ? 'Lihat Kapsul' : 'Lihat Kartu'}
+              </button>
+            </div>
           </div>
         </div>
       </section>

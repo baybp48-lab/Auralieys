@@ -213,6 +213,11 @@ export interface StudioSettings extends AudioFxSettings {
   diCoverShape: string;
   diSize: string;
   diTouch: string;
+  diOffsetY?: number;
+  diOpacity?: number;
+  diShowProgress?: boolean;
+  diShowBars?: boolean;
+  diAccentColor?: string;
 
   perfMode: 'Maksimal' | 'Seimbang' | 'Hemat' | 'Kustom';
   pBlur: boolean;

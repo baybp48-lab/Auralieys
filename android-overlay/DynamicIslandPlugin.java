@@ -150,7 +150,21 @@ public class DynamicIslandPlugin extends Plugin {
         intent.putExtra(DynamicIslandOverlayService.EXTRA_OVERLAY_ENABLED, enabled);
         intent.putExtra(DynamicIslandOverlayService.EXTRA_IN_FOREGROUND, appInForeground);
         intent.putExtra(DynamicIslandOverlayService.EXTRA_SIZE, call.getString("size", "Sedang"));
-        intent.putExtra(DynamicIslandOverlayService.EXTRA_STYLE, call.getString("style", "senja"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_STYLE, call.getString("style", "malam"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_PLAIN, call.getString("plain", "Hitam"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_GLASS, call.getString("glass", "Buram"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_COLOR_MODE, call.getString("colorMode", "Sampul"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_GLOW, call.getString("glow", "Lembut"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_CARD_MODE, call.getString("cardMode", "Kartu"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_COVER_SHAPE, call.getString("coverShape", "Lingkaran"));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_TOUCH, call.getString("touchAction", "Buka kartu"));
+        Integer offsetYInt = call.getInt("offsetY", 12);
+        Integer opacityInt = call.getInt("opacity", 96);
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_OFFSET_Y, offsetYInt != null ? offsetYInt : 12);
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_OPACITY, opacityInt != null ? opacityInt : 96);
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_SHOW_PROGRESS, Boolean.TRUE.equals(call.getBoolean("showProgress", true)));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_SHOW_BARS, Boolean.TRUE.equals(call.getBoolean("showBars", true)));
+        intent.putExtra(DynamicIslandOverlayService.EXTRA_ACCENT_COLOR, call.getString("accentColor", "#1ED760"));
         intent.putExtra(DynamicIslandOverlayService.EXTRA_ARTWORK_URL, call.getString("artworkUrl", ""));
 
         Integer durInt = call.getInt("durationMs", 180000);
@@ -175,6 +189,30 @@ public class DynamicIslandPlugin extends Plugin {
             ret.put("reason", "permission_required");
         }
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+            call.reject("URL tidak valid");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Activity act = getActivity();
+            if (act != null) {
+                act.startActivity(intent);
+            } else {
+                getContext().startActivity(intent);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Gagal membuka tautan update");
+        }
     }
 
     @PluginMethod

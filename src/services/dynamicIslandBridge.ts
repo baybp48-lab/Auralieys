@@ -19,11 +19,24 @@ interface NativeDynamicIslandPlugin {
     isPlaying: boolean;
     size?: string;
     style?: string;
+    plain?: string;
+    glass?: string;
+    colorMode?: string;
+    glow?: string;
+    cardMode?: string;
+    coverShape?: string;
+    touchAction?: string;
+    offsetY?: number;
+    opacity?: number;
+    showProgress?: boolean;
+    showBars?: boolean;
+    accentColor?: string;
     artworkUrl?: string;
     durationMs?: number;
     positionMs?: number;
     playbackRate?: number;
   }) => Promise<{ ok: boolean; reason?: string; overlayGranted?: boolean }>;
+  openExternalUrl?: (opts: { url: string }) => Promise<{ ok: boolean }>;
   hide: () => Promise<{ ok: boolean }>;
   addListener?: (
     event: string,
@@ -49,6 +62,19 @@ function getNativePlugin(): NativeDynamicIslandPlugin | null {
 
 export function isNativeOverlaySupported(): boolean {
   return Boolean(getNativePlugin());
+}
+
+export async function openExternalUrlNative(url: string): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (plugin && typeof plugin.openExternalUrl === 'function') {
+    try {
+      await plugin.openExternalUrl({ url });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function checkOverlayPermission(): Promise<boolean> {
@@ -80,6 +106,18 @@ export async function syncNativeDynamicIsland(opts: {
   capsuleText: string;
   size: string;
   style: string;
+  plain?: string;
+  glass?: string;
+  colorMode?: string;
+  glow?: string;
+  cardMode?: string;
+  coverShape?: string;
+  touchAction?: string;
+  offsetY?: number;
+  opacity?: number;
+  showProgress?: boolean;
+  showBars?: boolean;
+  accentColor?: string;
   positionSec?: number;
   playbackRate?: number;
 }): Promise<{ ok: boolean; overlayGranted?: boolean; reason?: string } | null> {
@@ -112,6 +150,18 @@ export async function syncNativeDynamicIsland(opts: {
       isPlaying: opts.isPlaying,
       size: opts.size,
       style: opts.style,
+      plain: opts.plain || 'Hitam',
+      glass: opts.glass || 'Buram',
+      colorMode: opts.colorMode || 'Sampul',
+      glow: opts.glow || 'Lembut',
+      cardMode: opts.cardMode || 'Kartu',
+      coverShape: opts.coverShape || 'Lingkaran',
+      touchAction: opts.touchAction || 'Buka kartu',
+      offsetY: opts.offsetY ?? 12,
+      opacity: opts.opacity ?? 96,
+      showProgress: opts.showProgress ?? true,
+      showBars: opts.showBars ?? true,
+      accentColor: opts.accentColor || '#1ed760',
       artworkUrl,
       durationMs,
       positionMs,

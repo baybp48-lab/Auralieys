@@ -213,9 +213,22 @@ export function AudioFxTab({
       {/* Main Web Audio Node Sliders */}
       <div className="auv-card rounded-[22px] p-4 space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
-            Filter &amp; Ruang Gema
-          </h2>
+          <div className="min-w-0">
+            <h2 className="text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
+              Filter &amp; Kualitas Audio
+            </h2>
+            <p className="text-[11px] font-semibold mt-0.5 text-[#1ed760] truncate">
+              {settings.fxBypass
+                ? 'Bypass Manual · Jalur Murni Tanpa Filter'
+                : settings.pbQuality === 'Hemat'
+                ? 'DSP Aktif · Profil Low (96k Hemat)'
+                : settings.pbQuality === 'Seimbang'
+                ? 'DSP Aktif · Profil Normal (160k)'
+                : settings.pbQuality === 'Jernih'
+                ? 'DSP Aktif · Profil High (320k Jernih)'
+                : 'DSP Aktif · Profil Hi-Fi (Studio Wide)'}
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -223,11 +236,11 @@ export function AudioFxTab({
               onUpdateSettings({ fxBypass: next });
               onToast(
                 next
-                  ? 'Bypass Efek aktif — audio langsung tanpa DSP (hemat CPU)'
-                  : 'Efek Web Audio diaktifkan kembali'
+                  ? 'Bypass Manual ON — jalur murni tanpa EQ, kualitas & kompresor'
+                  : `DSP ON — profil ${settings.pbQuality} aktif kembali`
               );
             }}
-            className={`tap-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold border cursor-pointer transition-colors ${
+            className={`tap-press inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold border cursor-pointer transition-colors shrink-0 ${
               settings.fxBypass
                 ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
                 : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -237,9 +250,42 @@ export function AudioFxTab({
             <span>{settings.fxBypass ? 'Bypass ON' : 'Bypass Efek'}</span>
           </button>
         </div>
+
+        {/* Inline Audio Quality Switcher for instant audible comparison */}
+        <div className="grid grid-cols-4 gap-1.5 p-1 bg-[var(--bg-main)] rounded-2xl border border-[var(--border-subtle)]">
+          {(
+            [
+              { id: 'Hemat', label: '96k', sub: 'Low' },
+              { id: 'Seimbang', label: '160k', sub: 'Normal' },
+              { id: 'Jernih', label: '320k', sub: 'High' },
+              { id: 'Hi-Fi', label: 'Hi-Fi', sub: 'Wide' },
+            ] as const
+          ).map((q) => {
+            const active = settings.pbQuality === q.id;
+            return (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => {
+                  onUpdateSettings({ pbQuality: q.id, fxBypass: false });
+                  onToast(`Kualitas audio: ${q.sub} (${q.label})`);
+                }}
+                className={`tap-press py-1.5 px-1 rounded-xl text-center transition-colors cursor-pointer ${
+                  active && !settings.fxBypass
+                    ? 'bg-[#1ed760] text-[#051b0c] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <div className="text-[11px] font-extrabold leading-tight tabular-nums">{q.label}</div>
+                <div className="text-[9.5px] font-semibold opacity-80 leading-tight">{q.sub}</div>
+              </button>
+            );
+          })}
+        </div>
+
         {settings.fxBypass && (
           <p className="text-[11.5px] leading-snug rounded-xl px-3 py-2 bg-amber-400/10 border border-amber-400/25 text-amber-200/90">
-            Mode bersih aktif: semua node EQ, bass, treble, reverb &amp; compressor diputus dari jalur audio agar suara jernih tanpa patah-patah.
+            Mode murni aktif: seluruh filter kualitas, EQ, bass, treble, reverb &amp; compressor diputus langsung dari jalur audio. Matikan Bypass untuk mendengar efek Kualitas &amp; EQ.
           </p>
         )}
 

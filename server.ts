@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
+import { WebSocket, WebSocketServer } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -729,6 +730,453 @@ async function startServer() {
       return;
     }
     next();
+  });
+
+  // 0a. In-app Update & Changelog manifest endpoint (APK & Web)
+  app.get('/api/app/version', (_req, res) => {
+    try {
+      const publicManifestPath = path.resolve(__dirname, 'public', 'version.json');
+      let manifest: Record<string, unknown> = {
+        version: '2.4.0',
+        versionCode: 240,
+        releaseDate: '2027-01-01',
+        title: 'Zynova 2.4.0',
+        summary: 'Versi terbaru Zynova siap digunakan.',
+        highlights: [],
+        apkUrl: '',
+        releaseUrl: '',
+        forceUpdate: false,
+      };
+      if (fs.existsSync(publicManifestPath)) {
+        const raw = fs.readFileSync(publicManifestPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          manifest = { ...manifest, ...parsed };
+        }
+      }
+      // Allow deployment env overrides without rebuilding client
+      if (process.env.ZYNOVA_LATEST_VERSION) manifest.version = process.env.ZYNOVA_LATEST_VERSION;
+      if (process.env.ZYNOVA_LATEST_VERSION_CODE) {
+        const codeNum = Number(process.env.ZYNOVA_LATEST_VERSION_CODE);
+        if (Number.isFinite(codeNum) && codeNum > 0) manifest.versionCode = codeNum;
+      }
+      if (process.env.ZYNOVA_APK_URL) manifest.apkUrl = process.env.ZYNOVA_APK_URL;
+      if (process.env.ZYNOVA_RELEASE_URL) manifest.releaseUrl = process.env.ZYNOVA_RELEASE_URL;
+      if (process.env.ZYNOVA_RELEASE_NOTES_JSON) {
+        try {
+          const notes = JSON.parse(process.env.ZYNOVA_RELEASE_NOTES_JSON);
+          if (Array.isArray(notes)) manifest.highlights = notes;
+        } catch {
+          // keep default highlights
+        }
+      }
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+      res.json(manifest);
+    } catch {
+      res.status(500).json({ error: 'Gagal membaca info versi aplikasi' });
+    }
+  });
+
+  // 0b. Real-time "Dengar Bersama" (Listen Together) room manager (WebSocket + REST fallback)
+  interface ServerRoomMember {
+    id: string;
+    name: string;
+    isHost: boolean;
+    joinedAt: number;
+    lastSeenMs: number;
+  }
+  interface ServerRoomTrack {
+    id: string;
+    title: string;
+    artist: string;
+    cover: string;
+    duration: number;
+    audioUrl?: string;
+    c1?: string;
+    c2?: string;
+  }
+  interface ServerRoomMessage {
+    id: string;
+    senderId: string;
+    senderName: string;
+    text: string;
+    kind: 'chat' | 'system' | 'reaction';
+    createdAt: number;
+  }
+  interface ServerRoomState {
+    code: string;
+    hostId: string;
+    members: Map<string, ServerRoomMember>;
+    playback: {
+      track: ServerRoomTrack | null;
+      isPlaying: boolean;
+      positionSec: number;
+      updatedAtServerMs: number;
+      updatedBy: string;
+    };
+    messages: ServerRoomMessage[];
+    messageIds: Set<string>;
+    updatedAtMs: number;
+  }
+
+  const MAX_ROOM_MESSAGES = 120;
+  const ROOM_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+  const MEMBER_STALE_MS = 90 * 1000;
+  const listenRooms = new Map<string, ServerRoomState>();
+  const wsClientsByRoom = new Map<string, Set<WebSocket>>();
+  const wsMeta = new WeakMap<WebSocket, { code: string; memberId: string }>();
+
+  const sanitizeRoomCode = (raw: unknown): string =>
+    String(raw || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '')
+      .slice(0, 18) || 'ZYNOVA-2027';
+
+  const sanitizeText = (raw: unknown, maxLen: number): string =>
+    String(raw || '').trim().replace(/\s+/g, ' ').slice(0, maxLen);
+
+  const getOrCreateRoom = (code: string): ServerRoomState => {
+    const clean = sanitizeRoomCode(code);
+    let room = listenRooms.get(clean);
+    if (!room) {
+      room = {
+        code: clean,
+        hostId: '',
+        members: new Map(),
+        playback: {
+          track: null,
+          isPlaying: false,
+          positionSec: 0,
+          updatedAtServerMs: Date.now(),
+          updatedBy: '',
+        },
+        messages: [],
+        messageIds: new Set(),
+        updatedAtMs: Date.now(),
+      };
+      listenRooms.set(clean, room);
+    }
+    room.updatedAtMs = Date.now();
+    return room;
+  };
+
+  const pruneRoomMembers = (room: ServerRoomState) => {
+    const now = Date.now();
+    for (const [mid, m] of room.members.entries()) {
+      if (now - m.lastSeenMs > MEMBER_STALE_MS) {
+        room.members.delete(mid);
+      }
+    }
+    if (room.hostId && !room.members.has(room.hostId)) {
+      const next = room.members.values().next().value;
+      room.hostId = next ? next.id : '';
+    }
+    for (const m of room.members.values()) {
+      m.isHost = m.id === room.hostId;
+    }
+  };
+
+  const serializeRoom = (room: ServerRoomState) => {
+    pruneRoomMembers(room);
+    return {
+      code: room.code,
+      hostId: room.hostId,
+      members: Array.from(room.members.values()).map(({ id, name, isHost, joinedAt }) => ({
+        id,
+        name,
+        isHost,
+        joinedAt,
+      })),
+      playback: room.playback,
+      messages: room.messages,
+      serverTimeMs: Date.now(),
+    };
+  };
+
+  const pushRoomMessage = (room: ServerRoomState, msg: ServerRoomMessage): boolean => {
+    if (room.messageIds.has(msg.id)) return false;
+    room.messageIds.add(msg.id);
+    room.messages.push(msg);
+    while (room.messages.length > MAX_ROOM_MESSAGES) {
+      const removed = room.messages.shift();
+      if (removed) room.messageIds.delete(removed.id);
+    }
+    room.updatedAtMs = Date.now();
+    return true;
+  };
+
+  const touchMember = (room: ServerRoomState, memberIdRaw: unknown, nameRaw: unknown): boolean => {
+    const memberId = sanitizeText(memberIdRaw, 64);
+    if (!memberId) return false;
+    const name = sanitizeText(nameRaw, 32) || 'Pendengar Zynova';
+    const now = Date.now();
+    const existing = room.members.get(memberId);
+    if (existing) {
+      existing.name = name;
+      existing.lastSeenMs = now;
+      return false;
+    }
+    if (!room.hostId) room.hostId = memberId;
+    room.members.set(memberId, {
+      id: memberId,
+      name,
+      isHost: room.hostId === memberId,
+      joinedAt: now,
+      lastSeenMs: now,
+    });
+    return true;
+  };
+
+  const broadcastRoom = (room: ServerRoomState) => {
+    const clients = wsClientsByRoom.get(room.code);
+    if (!clients || clients.size === 0) return;
+    const payload = JSON.stringify({ type: 'snapshot', room: serializeRoom(room) });
+    for (const client of clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.send(payload);
+        } catch {
+          // ignore dead socket
+        }
+      }
+    }
+  };
+
+  // Prune stale idle rooms periodically
+  const roomPruneTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [code, room] of listenRooms.entries()) {
+      pruneRoomMembers(room);
+      if (room.members.size === 0 && now - room.updatedAtMs > ROOM_IDLE_TTL_MS) {
+        listenRooms.delete(code);
+        wsClientsByRoom.delete(code);
+      }
+    }
+  }, 15 * 60 * 1000);
+  if (typeof roomPruneTimer.unref === 'function') roomPruneTimer.unref();
+
+  const applyTrackSanitize = (raw: unknown): ServerRoomTrack | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const t = raw as Record<string, unknown>;
+    const id = sanitizeText(t.id, 128);
+    const title = sanitizeText(t.title, 160);
+    if (!id || !title) return null;
+    const rawAudio = typeof t.audioUrl === 'string' ? t.audioUrl.trim() : '';
+    const safeAudio =
+      rawAudio && !rawAudio.startsWith('blob:') && (/^https?:\/\//i.test(rawAudio) || rawAudio.startsWith('/api/'))
+        ? rawAudio.slice(0, 1000)
+        : undefined;
+    const rawCover = typeof t.cover === 'string' ? t.cover.trim() : '';
+    const safeCover = /^https?:\/\//i.test(rawCover) || rawCover.startsWith('data:image/')
+      ? rawCover.slice(0, 1200)
+      : '';
+    return {
+      id,
+      title,
+      artist: sanitizeText(t.artist, 120) || 'Artis',
+      cover: safeCover,
+      duration: Math.max(10, Math.min(7200, Math.round(Number(t.duration) || 180))),
+      audioUrl: safeAudio,
+      c1: typeof t.c1 === 'string' ? t.c1.slice(0, 24) : undefined,
+      c2: typeof t.c2 === 'string' ? t.c2.slice(0, 24) : undefined,
+    };
+  };
+
+  app.get('/api/rooms/:code', (req, res) => {
+    const room = getOrCreateRoom(req.params.code);
+    const joined = touchMember(room, req.query.memberId, req.query.name);
+    if (joined) {
+      pushRoomMessage(room, {
+        id: `sys_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        senderId: 'system',
+        senderName: 'Zynova',
+        text: `${sanitizeText(req.query.name, 32) || 'Pendengar Zynova'} bergabung ke ruang`,
+        kind: 'system',
+        createdAt: Date.now(),
+      });
+      broadcastRoom(room);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ room: serializeRoom(room) });
+  });
+
+  app.post('/api/rooms/:code/messages', (req, res) => {
+    const room = getOrCreateRoom(req.params.code);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const memberId = sanitizeText(body.memberId, 64) || 'guest';
+    const name = sanitizeText(body.name, 32) || 'Pendengar Zynova';
+    const text = sanitizeText(body.text, 280);
+    if (!text) {
+      res.status(400).json({ error: 'Pesan tidak boleh kosong' });
+      return;
+    }
+    touchMember(room, memberId, name);
+    const kind = body.kind === 'reaction' ? 'reaction' : 'chat';
+    const msgId = sanitizeText(body.id, 64) || `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    pushRoomMessage(room, {
+      id: msgId,
+      senderId: memberId,
+      senderName: name,
+      text,
+      kind,
+      createdAt: Date.now(),
+    });
+    broadcastRoom(room);
+    res.json({ ok: true, room: serializeRoom(room) });
+  });
+
+  app.post('/api/rooms/:code/sync', (req, res) => {
+    const room = getOrCreateRoom(req.params.code);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const memberId = sanitizeText(body.memberId, 64) || 'guest';
+    const name = sanitizeText(body.name, 32) || 'Pendengar Zynova';
+    touchMember(room, memberId, name);
+    const nextTrack = applyTrackSanitize(body.track);
+    if (nextTrack) {
+      room.playback = {
+        track: nextTrack,
+        isPlaying: Boolean(body.isPlaying),
+        positionSec: Math.max(0, Math.min(nextTrack.duration, Number(body.positionSec) || 0)),
+        updatedAtServerMs: Date.now(),
+        updatedBy: name,
+      };
+    } else if (room.playback.track) {
+      room.playback = {
+        ...room.playback,
+        isPlaying: Boolean(body.isPlaying),
+        positionSec: Math.max(0, Number(body.positionSec) || room.playback.positionSec),
+        updatedAtServerMs: Date.now(),
+        updatedBy: name,
+      };
+    }
+    room.updatedAtMs = Date.now();
+    broadcastRoom(room);
+    res.json({ ok: true, room: serializeRoom(room) });
+  });
+
+  // WebSocket server mounted strictly on /ws/rooms (noServer avoids any Vite conflict)
+  const roomWss = new WebSocketServer({ noServer: true });
+  httpServer.on('upgrade', (req, socket, head) => {
+    const reqPath = (req.url || '').split('?')[0];
+    if (reqPath !== '/ws/rooms') return;
+    roomWss.handleUpgrade(req, socket, head, (ws) => {
+      roomWss.emit('connection', ws, req);
+    });
+  });
+
+  roomWss.on('connection', (ws) => {
+    const detachFromCurrent = () => {
+      const meta = wsMeta.get(ws);
+      if (!meta) return;
+      const set = wsClientsByRoom.get(meta.code);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) wsClientsByRoom.delete(meta.code);
+      }
+      const room = listenRooms.get(meta.code);
+      if (room) {
+        room.members.delete(meta.memberId);
+        broadcastRoom(room);
+      }
+      wsMeta.delete(ws);
+    };
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw || '{}')) as Record<string, unknown>;
+        const type = String(msg.type || '');
+        if (type === 'join') {
+          detachFromCurrent();
+          const code = sanitizeRoomCode(msg.code);
+          const memberId = sanitizeText(msg.memberId, 64) || `g_${Math.random().toString(36).slice(2, 8)}`;
+          const name = sanitizeText(msg.name, 32) || 'Pendengar Zynova';
+          const room = getOrCreateRoom(code);
+          let set = wsClientsByRoom.get(room.code);
+          if (!set) {
+            set = new Set();
+            wsClientsByRoom.set(room.code, set);
+          }
+          set.add(ws);
+          wsMeta.set(ws, { code: room.code, memberId });
+          const isNew = touchMember(room, memberId, name);
+          if (isNew) {
+            pushRoomMessage(room, {
+              id: `sys_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+              senderId: 'system',
+              senderName: 'Zynova',
+              text: `${name} bergabung ke ruang`,
+              kind: 'system',
+              createdAt: Date.now(),
+            });
+          }
+          broadcastRoom(room);
+        } else if (type === 'chat') {
+          const meta = wsMeta.get(ws);
+          const code = sanitizeRoomCode(msg.code || meta?.code);
+          const room = getOrCreateRoom(code);
+          const memberId = sanitizeText(msg.memberId || meta?.memberId, 64) || 'guest';
+          const name = sanitizeText(msg.name, 32) || 'Pendengar Zynova';
+          const text = sanitizeText(msg.text, 280);
+          if (!text) return;
+          touchMember(room, memberId, name);
+          const kind = msg.kind === 'reaction' ? 'reaction' : 'chat';
+          const msgId = sanitizeText(msg.id, 64) || `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          pushRoomMessage(room, {
+            id: msgId,
+            senderId: memberId,
+            senderName: name,
+            text,
+            kind,
+            createdAt: Date.now(),
+          });
+          broadcastRoom(room);
+        } else if (type === 'sync') {
+          const meta = wsMeta.get(ws);
+          const code = sanitizeRoomCode(msg.code || meta?.code);
+          const room = getOrCreateRoom(code);
+          const memberId = sanitizeText(msg.memberId || meta?.memberId, 64) || 'guest';
+          const name = sanitizeText(msg.name, 32) || 'Pendengar Zynova';
+          touchMember(room, memberId, name);
+          const nextTrack = applyTrackSanitize(msg.track);
+          if (nextTrack) {
+            const changed = room.playback.track?.id !== nextTrack.id;
+            room.playback = {
+              track: nextTrack,
+              isPlaying: Boolean(msg.isPlaying),
+              positionSec: Math.max(0, Math.min(nextTrack.duration, Number(msg.positionSec) || 0)),
+              updatedAtServerMs: Date.now(),
+              updatedBy: name,
+            };
+            if (changed) {
+              pushRoomMessage(room, {
+                id: `sys_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                senderId: 'system',
+                senderName: 'Zynova',
+                text: `${name} memutar "${nextTrack.title}"`,
+                kind: 'system',
+                createdAt: Date.now(),
+              });
+            }
+          } else if (room.playback.track) {
+            room.playback = {
+              ...room.playback,
+              isPlaying: Boolean(msg.isPlaying),
+              positionSec: Math.max(0, Number(msg.positionSec) || room.playback.positionSec),
+              updatedAtServerMs: Date.now(),
+              updatedBy: name,
+            };
+          }
+          broadcastRoom(room);
+        } else if (type === 'leave') {
+          detachFromCurrent();
+        }
+      } catch {
+        // ignore invalid json
+      }
+    });
+
+    ws.on('close', detachFromCurrent);
+    ws.on('error', detachFromCurrent);
   });
 
   // 1. Full-song resolver (fast SoundCloud-first multi-candidate with DRM pre-check + Audius fallback)

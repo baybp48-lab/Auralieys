@@ -1,0 +1,32 @@
+{
+  "version": "2.4.0",
+  "versionCode": 240,
+  "releaseDate": "2027-01-01",
+  "title": "Audio Halus, Island iPhone, Update APK & Dengar Bersama Live",
+  "summary": "Pembaruan besar untuk kenyamanan audio di Android APK, tampilan Dynamic Island yang bisa diedit bebas, sistem update dalam aplikasi, dan ruang Dengar Bersama real-time.",
+  "highlights": [
+    {
+      "tag": "Perbaikan",
+      "text": "Hilangkan patah-patah di awal lagu dengan buffer anti-klik dan pengurangan perpindahan stream mendadak."
+    },
+    {
+      "tag": "Peningkatan",
+      "text": "Pilihan kualitas audio (96k / 160k / 320k / Hi-Fi) dan Bypass Manual kini memiliki perbedaan jalur suara yang jelas."
+    },
+    {
+      "tag": "Peningkatan",
+      "text": "Dynamic Island bergaya iPhone dengan sampul lagu, bar visualizer animasi, progress bar, dan penuh opsi kustomisasi."
+    },
+    {
+      "tag": "Fitur Baru",
+      "text": "Notifikasi pembaruan dan catatan rilis di dalam aplikasi Zynova, siap untuk update APK."
+    },
+    {
+      "tag": "Fitur Baru",
+      "text": "Dengar Bersama real-time dengan sinkronisasi lagu, daftar pendengar aktif, dan obrolan langsung."
+    }
+  ],
+  "apkUrl": "",
+  "releaseUrl": "",
+  "forceUpdate": false
+}

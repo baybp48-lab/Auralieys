@@ -41,6 +41,8 @@ class AuvalysAudioEngine {
   private trebleFilter: BiquadFilterNode | null = null;
   private airShelf: BiquadFilterNode | null = null;
   private eqNodes: BiquadFilterNode[] = [];
+  private qualityLowpass: BiquadFilterNode | null = null;
+  private qualityAir: BiquadFilterNode | null = null;
   private styleLowpass: BiquadFilterNode | null = null;
   private panner: StereoPannerNode | null = null;
   private lfoOsc: OscillatorNode | null = null;
@@ -352,6 +354,17 @@ class AuvalysAudioEngine {
         this.airShelf.frequency.value = 10500;
         this.airShelf.gain.value = 1.2;
 
+        // 2b. Dedicated Audio Quality profile filters (audible differentiation when Bypass is OFF)
+        this.qualityLowpass = this.ctx.createBiquadFilter();
+        this.qualityLowpass.type = 'lowpass';
+        this.qualityLowpass.frequency.value = 20000;
+        this.qualityLowpass.Q.value = 0.707;
+
+        this.qualityAir = this.ctx.createBiquadFilter();
+        this.qualityAir.type = 'highshelf';
+        this.qualityAir.frequency.value = 9500;
+        this.qualityAir.gain.value = 0;
+
         const eqFreqs = [60, 230, 910, 3600, 14000];
         this.eqNodes = eqFreqs.map((freq, idx) => {
           const node = this.ctx!.createBiquadFilter();
@@ -400,18 +413,21 @@ class AuvalysAudioEngine {
         this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
         this.timeData = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
 
-        // Core FX chain: rumbleCut -> mudCut -> bass -> treble -> airShelf -> eq[0..4] -> dryGain -> compressor -> preamp -> softClipper -> styleLowpass
+        // Core FX chain: rumbleCut -> mudCut -> bass -> treble -> airShelf -> qualityLowpass -> qualityAir -> eq[0..4] -> dryGain -> compressor -> preamp -> softClipper -> styleLowpass
         this.rumbleCut.connect(this.mudCut);
         this.mudCut.connect(this.bassFilter);
         this.bassFilter.connect(this.trebleFilter);
         this.trebleFilter.connect(this.airShelf);
-        this.airShelf.connect(this.eqNodes[0]);
+        this.airShelf.connect(this.qualityLowpass);
+        this.qualityLowpass.connect(this.qualityAir);
+        this.qualityAir.connect(this.eqNodes[0]);
         for (let i = 0; i < this.eqNodes.length - 1; i++) {
           this.eqNodes[i].connect(this.eqNodes[i + 1]);
         }
         const postEq = this.eqNodes[this.eqNodes.length - 1];
         postEq.connect(this.dryGain);
         this.dryGain.connect(this.compressor);
+        this.applyQualityProfile();
 
         // Prepare lightweight stereo algorithmic reverb branch (lazily connected only when spacePct > 0)
         try {
@@ -606,6 +622,9 @@ class AuvalysAudioEngine {
   }
 
   private hasActiveDspProcessing(): boolean {
+    if (this.quality !== 'Seimbang') {
+      return true;
+    }
     if (Math.abs(this.currentBass) > 0.05 || Math.abs(this.currentTreble) > 0.05) {
       return true;
     }
@@ -626,7 +645,68 @@ class AuvalysAudioEngine {
   }
 
   private isBypassedChain(): boolean {
+    // Manual bypass ALWAYS routes pure untouched audio (zero EQ/quality/compressor/clipper)
     return this.fxBypass || !this.hasActiveDspProcessing();
+  }
+
+  public getDspStatus(): {
+    mode: 'bypass' | 'flat' | 'active';
+    quality: 'Hemat' | 'Seimbang' | 'Jernih' | 'Hi-Fi';
+    label: string;
+  } {
+    if (this.fxBypass) {
+      return { mode: 'bypass', quality: this.quality, label: 'Bypass Manual · Jalur Murni' };
+    }
+    if (!this.hasActiveDspProcessing()) {
+      return { mode: 'flat', quality: this.quality, label: 'Normal Datar · Hemat CPU' };
+    }
+    const qLabel =
+      this.quality === 'Hemat'
+        ? 'Low 96k'
+        : this.quality === 'Seimbang'
+        ? 'Normal 160k'
+        : this.quality === 'Jernih'
+        ? 'High 320k'
+        : 'Hi-Fi';
+    return { mode: 'active', quality: this.quality, label: `DSP Aktif · ${qLabel}` };
+  }
+
+  private applyQualityProfile(): void {
+    if (!this.ctx || !this.qualityLowpass || !this.qualityAir || !this.mudCut || !this.airShelf) return;
+    const now = this.ctx.currentTime;
+    if (this.quality === 'Hemat') {
+      // Compact 96 kbps acoustic character: tighter bandwidth + softer highs (lower perceived harshness)
+      this.qualityLowpass.frequency.setTargetAtTime(8600, now, 0.05);
+      this.qualityLowpass.Q.setTargetAtTime(0.6, now, 0.05);
+      this.qualityAir.frequency.setTargetAtTime(5200, now, 0.05);
+      this.qualityAir.gain.setTargetAtTime(-3.2, now, 0.05);
+      this.mudCut.gain.setTargetAtTime(0, now, 0.05);
+      this.airShelf.gain.setTargetAtTime(-1.5, now, 0.05);
+    } else if (this.quality === 'Seimbang') {
+      // Balanced 160 kbps profile: natural midrange & smooth roll-off
+      this.qualityLowpass.frequency.setTargetAtTime(14500, now, 0.05);
+      this.qualityLowpass.Q.setTargetAtTime(0.7, now, 0.05);
+      this.qualityAir.frequency.setTargetAtTime(8800, now, 0.05);
+      this.qualityAir.gain.setTargetAtTime(0, now, 0.05);
+      this.mudCut.gain.setTargetAtTime(-0.6, now, 0.05);
+      this.airShelf.gain.setTargetAtTime(0.4, now, 0.05);
+    } else if (this.quality === 'Jernih') {
+      // High 320 kbps clarity: wide 20 kHz + crisp air presence
+      this.qualityLowpass.frequency.setTargetAtTime(20000, now, 0.05);
+      this.qualityLowpass.Q.setTargetAtTime(0.707, now, 0.05);
+      this.qualityAir.frequency.setTargetAtTime(9200, now, 0.05);
+      this.qualityAir.gain.setTargetAtTime(2.6, now, 0.05);
+      this.mudCut.gain.setTargetAtTime(-1.8, now, 0.05);
+      this.airShelf.gain.setTargetAtTime(1.8, now, 0.05);
+    } else {
+      // Hi-Fi / Lossless profile: wide open headroom + studio sparkle & tighter low-mids
+      this.qualityLowpass.frequency.setTargetAtTime(22000, now, 0.05);
+      this.qualityLowpass.Q.setTargetAtTime(0.707, now, 0.05);
+      this.qualityAir.frequency.setTargetAtTime(11000, now, 0.05);
+      this.qualityAir.gain.setTargetAtTime(3.6, now, 0.05);
+      this.mudCut.gain.setTargetAtTime(-2.6, now, 0.05);
+      this.airShelf.gain.setTargetAtTime(2.4, now, 0.05);
+    }
   }
 
   private rewireSignalChain(): void {
@@ -840,7 +920,15 @@ class AuvalysAudioEngine {
   }
 
   public setQuality(q: 'Hemat' | 'Seimbang' | 'Jernih' | 'Hi-Fi'): void {
+    const prevBypass = this.isBypassedChain();
     this.quality = q;
+    this.applyQualityProfile();
+    if (this.isBypassedChain() !== prevBypass) {
+      this.rewireSignalChain();
+    }
+    if (this.pendingFx) {
+      this.applyFx(this.pendingFx);
+    }
   }
 
   public setLoudnessMode(mode: string): void {
@@ -1846,15 +1934,17 @@ class AuvalysAudioEngine {
       }
       this.syncMediaRate();
 
-      // Apply gentle crossfade / smooth resume fade on Web Audio masterGain
+      // Use a crisp anti-click micro-ramp on cold track starts (never the full multi-second crossfade),
+      // so the Web Audio thread & Android decoder don't stutter during initial buffering.
       if (ctx && this.masterGain && this.pendingFx) {
-        const fadeSec = this.crossfadeSec > 0 ? this.crossfadeSec : this.smoothPauseFade ? 0.14 : 0;
-        if (fadeSec > 0) {
-          const target = Math.max(0, Math.min(1.0, this.pendingFx.volume / 100));
-          this.masterGain.gain.cancelScheduledValues(ctx.currentTime);
-          this.masterGain.gain.setValueAtTime(Math.max(0.03, target * 0.1), ctx.currentTime);
-          this.masterGain.gain.linearRampToValueAtTime(target, ctx.currentTime + fadeSec);
-        }
+        const volNorm = Math.max(0, Math.min(1.0, this.pendingFx.volume / 100));
+        const target = this.isBypassedChain()
+          ? Math.min(1.0, volNorm)
+          : Math.min(1.08, volNorm * (this.quality === 'Hi-Fi' ? 1.04 : 1.0));
+        const fadeSec = this.smoothPauseFade ? 0.065 : 0.015;
+        this.masterGain.gain.cancelScheduledValues(ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(Math.max(0.01, target * 0.25), ctx.currentTime);
+        this.masterGain.gain.linearRampToValueAtTime(target, ctx.currentTime + fadeSec);
       }
 
       if (ctx && ctx.state === 'suspended') {
@@ -1864,7 +1954,7 @@ class AuvalysAudioEngine {
       const startPlayback = () => {
         if (!this.isRunning || !this.activeTrack?.audioUrl) return;
         if (resolveStreamUrl(this.activeTrack.audioUrl) !== url) return;
-        if (typeof seekSec === 'number' && seekSec > 2 && (resetStep || Math.abs((audio.currentTime || 0) - seekSec) > 0.8)) {
+        if (typeof seekSec === 'number' && seekSec > 2 && (resetStep || Math.abs((audio.currentTime || 0) - seekSec) > 1.2)) {
           try {
             audio.currentTime = seekSec;
           } catch {
@@ -1922,6 +2012,20 @@ class AuvalysAudioEngine {
           startPlayback();
         };
         activeHls.once(Hls.Events.MANIFEST_PARSED, triggerOnce);
+      } else if (audio.readyState < 2 && isRemote && !url.startsWith('blob:')) {
+        // Briefly let Android WebView buffer initial frames before starting playback
+        // so the very first second doesn't crackle or stutter.
+        let started = false;
+        let safetyTimer: number | null = null;
+        const triggerOnce = () => {
+          if (started) return;
+          started = true;
+          if (safetyTimer !== null) window.clearTimeout(safetyTimer);
+          audio.removeEventListener('canplay', triggerOnce);
+          startPlayback();
+        };
+        audio.addEventListener('canplay', triggerOnce, { once: true });
+        safetyTimer = window.setTimeout(triggerOnce, 420);
       } else {
         startPlayback();
       }

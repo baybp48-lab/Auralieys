@@ -130,6 +130,22 @@ import {
   updateFloatingPipState,
 } from './services/dynamicIslandBridge';
 import { logAudioDiagnostic } from './services/audioDiagnostics';
+import { getApiBaseUrl } from './services/apiConfig';
+import {
+  APP_VERSION,
+  isUpdateAvailable,
+  RemoteVersionManifest,
+} from './config/appVersion';
+import { UpdateModal } from './components/UpdateModal';
+import { ListenRoomSheet } from './components/ListenRoomSheet';
+import {
+  computeLiveRoomPosition,
+  listenRoomClient,
+  normalizeRoomCode,
+  RoomSnapshot,
+  RoomTrackSnapshot,
+  toRoomTrackSnapshot,
+} from './services/listenRoomClient';
 import {
   downloadTrackOffline,
   exportOfflineTrackToDevice,
@@ -332,6 +348,29 @@ export default function App() {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [overlayPermissionMissing, setOverlayPermissionMissing] = useState(false);
   const [overlayPromptDismissed, setOverlayPromptDismissed] = useState(false);
+
+  // In-app Update & Changelog checker state
+  const [remoteVersion, setRemoteVersion] = useState<RemoteVersionManifest | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateLastCheckedAt, setUpdateLastCheckedAt] = useState<string | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  // Real-time Dengar Bersama (Listen Together) state
+  const [roomCode, setRoomCode] = useState<string>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('room');
+      if (p) return normalizeRoomCode(p) || 'ZYNOVA-2027';
+    } catch {
+      // ignore
+    }
+    return 'ZYNOVA-2027';
+  });
+  const [roomSnapshot, setRoomSnapshot] = useState<RoomSnapshot | null>(null);
+  const [roomConnStatus, setRoomConnStatus] = useState<'connecting' | 'connected' | 'fallback' | 'disconnected'>('disconnected');
+  const [roomAutoSync, setRoomAutoSync] = useState(true);
+  const isRemoteRoomSyncRef = useRef(false);
+  const lastRoomTrackSyncedIdRef = useRef<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoLyricAttemptedRef = useRef<Set<string>>(new Set());
@@ -1095,18 +1134,37 @@ export default function App() {
         return;
       }
 
-      // If track already has an audioUrl (e.g. preview or stream), start playing immediately without delay!
-      if (normalizedTarget.audioUrl) {
+      // Wait briefly for offline blob or full-audio resolution BEFORE falling back to preview
+      // so tracks start cleanly ONCE instead of starting preview -> stuttering -> swapping mid-song.
+      let previewStarted = false;
+      let previewTimer: number | null = null;
+      const startPreviewFallbackIfSlow = () => {
+        if (previewStarted || !stillActive() || !normalizedTarget.audioUrl) return;
+        previewStarted = true;
         audioEngine.start(normalizedTarget, resetPosition, seekSec);
+      };
+
+      if (normalizedTarget.audioUrl && !isPreviewAudioUrl(normalizedTarget.audioUrl)) {
+        // Non-preview URL can start immediately
+        previewStarted = true;
+        audioEngine.start(normalizedTarget, resetPosition, seekSec);
+      } else if (normalizedTarget.audioUrl) {
+        // Give full-audio resolution a fast head start (1.3s) to avoid preview->full swap stutter
+        previewTimer = window.setTimeout(startPreviewFallbackIfSlow, 1300);
       }
 
-      // Concurrently upgrade to full-length audio stream in the background
+      // Concurrently resolve offline blob or full-length audio stream
       setResolvingTrackId(normalizedTarget.id);
       void getOfflineBlobUrl(normalizedTarget.id)
         .then(async (offlineBlobUrl) => {
-          if (!stillActive()) return;
+          if (!stillActive()) {
+            if (previewTimer !== null) window.clearTimeout(previewTimer);
+            return;
+          }
           if (offlineBlobUrl) {
+            if (previewTimer !== null) window.clearTimeout(previewTimer);
             setResolvingTrackId(null);
+            const curSec = previewStarted ? (audioEngine.getHtmlAudioTime() ?? seekSec) : seekSec;
             audioEngine.start(
               {
                 ...normalizedTarget,
@@ -1114,8 +1172,8 @@ export default function App() {
                 fullResolved: true,
                 isPreviewOnly: false,
               },
-              false,
-              audioEngine.getHtmlAudioTime() ?? seekSec
+              !previewStarted && resetPosition,
+              curSec
             );
             prefetchNext(normalizedTarget.id);
             return;
@@ -1123,6 +1181,7 @@ export default function App() {
 
           let res = await resolveFullTrackAudio(normalizedTarget);
           if (!stillActive()) {
+            if (previewTimer !== null) window.clearTimeout(previewTimer);
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
             return;
           }
@@ -1140,15 +1199,17 @@ export default function App() {
             }
           }
           if (!stillActive()) {
+            if (previewTimer !== null) window.clearTimeout(previewTimer);
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
             return;
           }
+          if (previewTimer !== null) window.clearTimeout(previewTimer);
           if (res?.streamUrl && !isPreviewAudioUrl(res.streamUrl)) {
             applyFullAudioToTrack(normalizedTarget.id, res);
             const targetDur = res.duration || normalizedTarget.duration;
-            const currentSec = audioEngine.getHtmlAudioTime() ?? seekSec;
+            const currentSec = previewStarted ? (audioEngine.getHtmlAudioTime() ?? seekSec) : seekSec;
             await startVerifiedFull(res.streamUrl, targetDur);
-            if (currentSec && currentSec > 1) {
+            if (previewStarted && currentSec && currentSec > 2.2) {
               audioEngine.seekHtmlAudio(currentSec);
             }
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
@@ -1162,15 +1223,19 @@ export default function App() {
                 detail: 'Stream penuh belum tersedia — tetap memutar preview 30 detik',
               });
             }
-            if (!normalizedTarget.audioUrl) {
+            if (!previewStarted && normalizedTarget.audioUrl) {
+              previewStarted = true;
+              audioEngine.start(normalizedTarget, resetPosition, seekSec);
+            } else if (!normalizedTarget.audioUrl) {
               audioEngine.start(normalizedTarget, resetPosition, seekSec);
             }
           }
           prefetchNext(normalizedTarget.id);
         })
         .catch(() => {
+          if (previewTimer !== null) window.clearTimeout(previewTimer);
           setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
-          if (stillActive() && !normalizedTarget.audioUrl) {
+          if (stillActive() && !previewStarted) {
             audioEngine.start(normalizedTarget, resetPosition, seekSec);
           }
         });
@@ -2700,6 +2765,18 @@ export default function App() {
         capsuleText: settings.diCapsuleText,
         size: settings.diSize,
         style: settings.diStyle,
+        plain: settings.diPlain,
+        glass: settings.diGlass,
+        colorMode: settings.diColorMode,
+        glow: settings.diGlow,
+        cardMode: settings.diCardMode,
+        coverShape: settings.diCoverShape,
+        touchAction: settings.diTouch,
+        offsetY: settings.diOffsetY ?? 12,
+        opacity: settings.diOpacity ?? 96,
+        showProgress: settings.diShowProgress ?? true,
+        showBars: settings.diShowBars ?? true,
+        accentColor: settings.diAccentColor || '#1ed760',
         positionSec: currentTimeRef.current,
         playbackRate: settings.pbSpeed || 1,
       });
@@ -2727,8 +2804,188 @@ export default function App() {
     settings.diCapsuleText,
     settings.diSize,
     settings.diStyle,
+    settings.diPlain,
+    settings.diGlass,
+    settings.diColorMode,
+    settings.diGlow,
+    settings.diCardMode,
+    settings.diCoverShape,
+    settings.diTouch,
+    settings.diOffsetY,
+    settings.diOpacity,
+    settings.diShowProgress,
+    settings.diShowBars,
+    settings.diAccentColor,
     settings.pbSpeed,
   ]);
+
+  // In-app Update Checker (checks /api/app/version on backend, falls back to static /version.json)
+  const checkForAppUpdates = useCallback(
+    async (manual = false) => {
+      setUpdateChecking(true);
+      try {
+        const base = getApiBaseUrl();
+        const apiUrl = base ? `${base.replace(/\/+$/, '')}/api/app/version` : '/api/app/version';
+        let data: RemoteVersionManifest | null = null;
+        try {
+          const res = await fetch(apiUrl, { credentials: 'omit', cache: 'no-store' });
+          if (res.ok) data = (await res.json()) as RemoteVersionManifest;
+        } catch {
+          // fallback to static version.json
+        }
+        if (!data) {
+          const fallbackRes = await fetch('/version.json', { cache: 'no-store' });
+          if (fallbackRes.ok) data = (await fallbackRes.json()) as RemoteVersionManifest;
+        }
+        if (data && typeof data.versionCode === 'number') {
+          setRemoteVersion(data);
+          setUpdateLastCheckedAt(
+            new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+          );
+          if (manual) {
+            if (isUpdateAvailable(data)) {
+              showToast(`Pembaruan Zynova v${data.version} tersedia!`);
+            } else {
+              showToast(`Zynova sudah versi terbaru (v${APP_VERSION})`);
+            }
+          }
+        } else if (manual) {
+          showToast('Belum bisa memeriksa pembaruan — coba lagi nanti.');
+        }
+      } catch {
+        if (manual) showToast('Gagal terhubung ke server pembaruan.');
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void checkForAppUpdates(false);
+    }, 2400);
+    return () => window.clearTimeout(t);
+  }, [checkForAppUpdates]);
+
+  // Auto-open Dengar Bersama if launched via ?room=CODE link
+  useEffect(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('room');
+      if (p) {
+        const clean = normalizeRoomCode(p);
+        if (clean) {
+          setRoomCode(clean);
+          setSheet({ type: 'room' });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Connect real-time Listen Together client while room sheet is open (or keep synced when joined)
+  useEffect(() => {
+    const unsubSnap = listenRoomClient.onSnapshot((snap) => {
+      setRoomSnapshot(snap);
+    });
+    const unsubStatus = listenRoomClient.onStatus((st) => {
+      setRoomConnStatus(st);
+    });
+    return () => {
+      unsubSnap();
+      unsubStatus();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sheet?.type === 'room') {
+      listenRoomClient.join(roomCode, settings.profileName || 'Pendengar Zynova');
+    }
+  }, [sheet?.type, roomCode, settings.profileName]);
+
+  const handleFollowRoomTrack = useCallback(
+    (rt: RoomTrackSnapshot, posSec: number, shouldPlay: boolean) => {
+      isRemoteRoomSyncRef.current = true;
+      lastRoomTrackSyncedIdRef.current = rt.id;
+      const existing = allKnownTracks.find((t) => t.id === rt.id);
+      const trackToPlay: Track = existing
+        ? { ...existing, audioUrl: existing.audioUrl || rt.audioUrl }
+        : {
+            id: rt.id,
+            title: rt.title,
+            artist: rt.artist,
+            mood: 'Dengar Bersama',
+            duration: rt.duration || 180,
+            c1: rt.c1 || '#1ed760',
+            c2: rt.c2 || '#0ea5e9',
+            shape: 'wave',
+            cover: rt.cover || '',
+            tag: 'campur',
+            synth: { bpm: 112, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' },
+            lyrics: [],
+            audioUrl: rt.audioUrl,
+            fullResolved: Boolean(rt.audioUrl && !isPreviewAudioUrl(rt.audioUrl)),
+          };
+
+      setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [trackToPlay, ...prev]));
+      setPlayerState((prev) => ({
+        ...prev,
+        currentTrackId: trackToPlay.id,
+        queue: prev.queue.includes(trackToPlay.id) ? prev.queue : [trackToPlay.id, ...prev.queue],
+      }));
+      setNowPlayingSource(`Ruang ${roomCode}`);
+      if (shouldPlay) {
+        setIsPlaying(true);
+        startTrackAndResolveFull(trackToPlay, false, posSec);
+      } else {
+        setIsPlaying(false);
+        audioEngine.stop();
+        setCurrentTime(posSec);
+      }
+      showToast(`Sinkron ke lagu ruang: ${rt.title}`);
+      window.setTimeout(() => {
+        isRemoteRoomSyncRef.current = false;
+      }, 600);
+    },
+    [allKnownTracks, roomCode, startTrackAndResolveFull, showToast]
+  );
+
+  // Auto-follow incoming room track changes when Auto-Sync is ON
+  useEffect(() => {
+    if (!roomAutoSync || sheet?.type !== 'room' || !roomSnapshot?.playback?.track) return;
+    if (isRemoteRoomSyncRef.current) return;
+    const rt = roomSnapshot.playback.track;
+    if (
+      lastRoomTrackSyncedIdRef.current !== rt.id &&
+      roomSnapshot.playback.updatedBy &&
+      roomSnapshot.playback.updatedBy !== (settings.profileName || 'Pendengar Zynova')
+    ) {
+      const livePos = computeLiveRoomPosition(roomSnapshot.playback, listenRoomClient.serverOffsetMs);
+      handleFollowRoomTrack(rt, livePos, Boolean(roomSnapshot.playback.isPlaying));
+    }
+  }, [roomAutoSync, sheet?.type, roomSnapshot, settings.profileName, handleFollowRoomTrack]);
+
+  const handleBroadcastCurrentTrack = useCallback(() => {
+    if (!currentTrack) {
+      showToast('Putar lagu dulu untuk dibagikan ke ruang');
+      return;
+    }
+    lastRoomTrackSyncedIdRef.current = currentTrack.id;
+    void listenRoomClient
+      .syncPlayback({
+        track: toRoomTrackSnapshot(currentTrack),
+        isPlaying,
+        positionSec: currentTimeRef.current,
+      })
+      .then((ok) => {
+        showToast(
+          ok
+            ? `Lagu "${currentTrack.title}" disiarkan ke ruang ${roomCode}`
+            : 'Gagal menyiarkan lagu — cek koneksi server'
+        );
+      });
+  }, [currentTrack, isPlaying, roomCode, showToast]);
 
   useEffect(() => {
     if (!isNativeOverlaySupported()) return;
@@ -4075,6 +4332,9 @@ export default function App() {
           onGoogleSignIn={handleGoogleSignIn}
           onGoogleSignOut={handleGoogleSignOut}
           onSyncCloudNow={handleSyncCloudNow}
+          onOpenUpdateModal={() => setUpdateModalOpen(true)}
+          updateAvailable={isUpdateAvailable(remoteVersion)}
+          appVersion={APP_VERSION}
           onToast={showToast}
         />
           </Suspense>
@@ -5142,34 +5402,26 @@ export default function App() {
               )}
 
               {sheet.type === 'room' && (
-                <div className="space-y-3">
-                  <h3 className="text-base font-extrabold text-[var(--text-primary)]">
-                    Dengar Bersama
-                  </h3>
-                  <div className="flex items-center gap-3 p-3 rounded-2xl auv-card">
-                    <div className="w-11 h-11 rounded-xl bg-[#1ed760]/20 text-[#1ed760] flex items-center justify-center shrink-0">
-                      <Music2 className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                        Ruang: ZYNOVA-2027
-                      </div>
-                      <div className="text-xs text-[var(--text-secondary)] truncate">
-                        {currentTrack ? currentTrack.title : 'Belum ada lagu diputar'}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText('ZYNOVA-2027').catch(() => {});
-                      showToast('Kode ZYNOVA-2027 disalin');
-                    }}
-                    className="tap-press w-full py-2.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
-                  >
-                    Salin Kode Ruang
-                  </button>
-                </div>
+                <ListenRoomSheet
+                  roomCode={roomCode}
+                  onChangeRoomCode={(next) => {
+                    setRoomCode(next);
+                    lastRoomTrackSyncedIdRef.current = null;
+                    listenRoomClient.join(next, settings.profileName || 'Pendengar Zynova');
+                  }}
+                  snapshot={roomSnapshot}
+                  connStatus={roomConnStatus}
+                  autoSync={roomAutoSync}
+                  onToggleAutoSync={() => setRoomAutoSync((v) => !v)}
+                  currentTrack={currentTrack}
+                  isPlaying={isPlaying}
+                  currentTime={currentTime}
+                  profileName={settings.profileName || 'Pendengar Zynova'}
+                  onFollowRoomTrack={handleFollowRoomTrack}
+                  onBroadcastCurrentTrack={handleBroadcastCurrentTrack}
+                  onSendMessage={(text, kind) => listenRoomClient.sendMessage(text, kind)}
+                  onToast={showToast}
+                />
               )}
 
               {sheet.type === 'titik' && (() => {
@@ -5693,9 +5945,52 @@ export default function App() {
             </div>
           )}
 
+        {/* Non-intrusive In-App Update Available Banner */}
+        {isUpdateAvailable(remoteVersion) && !updateBannerDismissed && !updateModalOpen && (
+          <div className="absolute top-[calc(env(safe-area-inset-top,0px)+12px)] left-3 right-3 z-[68] auv-card rounded-2xl border border-[#1ed760]/45 bg-[#09120d]/95 backdrop-blur-xl px-3.5 py-2.5 flex items-center gap-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.55)]">
+            <div className="w-8 h-8 rounded-xl bg-[#1ed760]/20 text-[#1ed760] flex items-center justify-center shrink-0">
+              <Download className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[12px] font-bold text-white truncate">
+                Zynova v{remoteVersion?.version} tersedia
+              </div>
+              <div className="text-[10.5px] text-zinc-400 truncate">
+                Ketuk Lihat untuk catatan perbaikan &amp; update
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              className="tap-press px-3 py-1 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-extrabold shrink-0 cursor-pointer"
+            >
+              Lihat
+            </button>
+            <button
+              type="button"
+              aria-label="Tutup banner pembaruan"
+              onClick={() => setUpdateBannerDismissed(true)}
+              className="tap-press p-1 rounded-full text-zinc-400 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Offline network state indicator */}
         <OfflineIndicator />
       </div>
+
+      {/* In-app Update & Changelog Modal */}
+      <UpdateModal
+        open={updateModalOpen}
+        remote={remoteVersion}
+        checking={updateChecking}
+        lastCheckedAt={updateLastCheckedAt}
+        onClose={() => setUpdateModalOpen(false)}
+        onCheckNow={() => void checkForAppUpdates(true)}
+        onToast={showToast}
+      />
 
       {/* Smooth GPU-composited APK Cover Intro Animation on launch */}
       {showIntroSplash && (

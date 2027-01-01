@@ -109,3 +109,23 @@ if (fs.existsSync(zynovaIconSrc) && fs.existsSync(androidResDir)) {
     console.log(`Synced Zynova launcher icon to ${copiedIcons} Android mipmap assets`);
   }
 }
+
+// 5. Sync app versionCode & versionName from public/version.json into android/app/build.gradle
+const versionJsonPath = path.join(rootDir, 'public/version.json');
+const gradlePath = path.join(androidDir, 'app/build.gradle');
+if (fs.existsSync(versionJsonPath) && fs.existsSync(gradlePath)) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+    let gradle = fs.readFileSync(gradlePath, 'utf8');
+    if (typeof manifest.versionCode === 'number' && Number.isFinite(manifest.versionCode)) {
+      gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${Math.round(manifest.versionCode)}`);
+    }
+    if (typeof manifest.version === 'string' && manifest.version.trim()) {
+      gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${manifest.version.trim()}"`);
+    }
+    fs.writeFileSync(gradlePath, gradle, 'utf8');
+    console.log(`Synced Android build.gradle version -> ${manifest.version} (${manifest.versionCode})`);
+  } catch (err) {
+    console.warn('Skipped Gradle version sync:', err?.message || err);
+  }
+}
