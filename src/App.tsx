@@ -227,20 +227,24 @@ export default function App() {
 
   const clearedPlaylistsOnBootRef = useRef(false);
   const [playlists, setPlaylists] = useState<Playlist[]>(() => {
+    const saved = loadJson<Playlist[] | null>(STORAGE_KEYS.PLAYLISTS, null);
+    const validSaved = Array.isArray(saved)
+      ? saved.filter((p): p is Playlist => Boolean(p && typeof p === 'object' && typeof p.id === 'string' && Array.isArray(p.trackIds)))
+      : null;
     try {
       if (!localStorage.getItem('zynova_clear_all_playlists_v1')) {
         localStorage.setItem('zynova_clear_all_playlists_v1', '1');
-        localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify([]));
-        clearedPlaylistsOnBootRef.current = true;
-        return [];
+        // Never wipe playlists that the user already has when updating the app
+        if (!validSaved || validSaved.length === 0) {
+          localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify([]));
+          clearedPlaylistsOnBootRef.current = true;
+          return [];
+        }
       }
     } catch {
       // ignore storage access issues
     }
-    const saved = loadJson<Playlist[] | null>(STORAGE_KEYS.PLAYLISTS, null);
-    return Array.isArray(saved)
-      ? saved.filter((p): p is Playlist => Boolean(p && typeof p === 'object' && typeof p.id === 'string' && Array.isArray(p.trackIds)))
-      : DEFAULT_PLAYLISTS;
+    return validSaved ?? DEFAULT_PLAYLISTS;
   });
 
   const [settings, setSettings] = useState<StudioSettings>(() => {

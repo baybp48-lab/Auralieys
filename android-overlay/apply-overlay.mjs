@@ -76,6 +76,9 @@ if (fs.existsSync(manifestPath)) {
       xml = xml.replace('</manifest>', `    ${perm}\n</manifest>`);
     }
   }
+  if (!xml.includes('android:allowBackup=')) {
+    xml = xml.replace('<application', '<application android:allowBackup="true"');
+  }
   if (!xml.includes('DynamicIslandOverlayService')) {
     const serviceBlock = `        <service
             android:name=".DynamicIslandOverlayService"
@@ -110,22 +113,81 @@ if (fs.existsSync(zynovaIconSrc) && fs.existsSync(androidResDir)) {
   }
 }
 
-// 5. Sync app versionCode & versionName from public/version.json into android/app/build.gradle
+// 5. Sync app versionCode/versionName, lock applicationId, and apply consistent signingConfig
 const versionJsonPath = path.join(rootDir, 'public/version.json');
 const gradlePath = path.join(androidDir, 'app/build.gradle');
-if (fs.existsSync(versionJsonPath) && fs.existsSync(gradlePath)) {
+if (fs.existsSync(gradlePath)) {
   try {
-    const manifest = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
     let gradle = fs.readFileSync(gradlePath, 'utf8');
-    if (typeof manifest.versionCode === 'number' && Number.isFinite(manifest.versionCode)) {
-      gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${Math.round(manifest.versionCode)}`);
+
+    // Keep applicationId fixed forever so Android recognizes every APK as an update to the same app
+    gradle = gradle.replace(/applicationId\s+"[^"]*"/, 'applicationId "com.zynova.studio"');
+
+    let baseVersionCode = 240;
+    let versionName = '2.4.0';
+    if (fs.existsSync(versionJsonPath)) {
+      const manifest = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+      if (typeof manifest.versionCode === 'number' && Number.isFinite(manifest.versionCode)) {
+        baseVersionCode = Math.max(1, Math.round(manifest.versionCode));
+      }
+      if (typeof manifest.version === 'string' && manifest.version.trim()) {
+        versionName = manifest.version.trim();
+      }
     }
-    if (typeof manifest.version === 'string' && manifest.version.trim()) {
-      gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${manifest.version.trim()}"`);
+
+    // Ensure versionCode strictly increases on every CI run to prevent INSTALL_FAILED_VERSION_DOWNGRADE
+    const runNumberRaw = Number(process.env.ZYNOVA_GITHUB_RUN_NUMBER || '0');
+    const runOffset = Number.isFinite(runNumberRaw) && runNumberRaw > 0 ? Math.round(runNumberRaw) : 0;
+    const finalVersionCode = baseVersionCode + runOffset;
+
+    gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${finalVersionCode}`);
+    gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+    // Inject env-backed signingConfig so both debug & release APKs share identical SHA-256 signature
+    const ksPath = (process.env.ZYNOVA_KEYSTORE_PATH || '').trim();
+    if (ksPath && fs.existsSync(ksPath) && !gradle.includes('signingConfigs {')) {
+      const signingBlock = `    signingConfigs {
+        zynova {
+            def ksPath = System.getenv("ZYNOVA_KEYSTORE_PATH")
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ZYNOVA_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias System.getenv("ZYNOVA_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword System.getenv("ZYNOVA_KEY_PASSWORD") ?: (System.getenv("ZYNOVA_KEYSTORE_PASSWORD") ?: "android")
+            }
+        }
     }
+    buildTypes {`;
+      gradle = gradle.replace(/\s*buildTypes\s*\{/, `\n${signingBlock}`);
+    }
+
+    if (gradle.includes('signingConfigs {') && gradle.includes('zynova {')) {
+      // Ensure debug buildType uses signingConfigs.zynova
+      if (/debug\s*\{/.test(gradle) && !/debug\s*\{[^}]*signingConfig\s+signingConfigs\.zynova/.test(gradle)) {
+        gradle = gradle.replace(
+          /debug\s*\{/,
+          `debug {\n            signingConfig signingConfigs.zynova`
+        );
+      } else if (!/debug\s*\{/.test(gradle)) {
+        gradle = gradle.replace(
+          /buildTypes\s*\{/,
+          `buildTypes {\n        debug {\n            signingConfig signingConfigs.zynova\n        }`
+        );
+      }
+      // Ensure release buildType also uses signingConfigs.zynova
+      if (/release\s*\{/.test(gradle) && !/release\s*\{[^}]*signingConfig\s+signingConfigs\.zynova/.test(gradle)) {
+        gradle = gradle.replace(
+          /release\s*\{/,
+          `release {\n            signingConfig signingConfigs.zynova`
+        );
+      }
+    }
+
     fs.writeFileSync(gradlePath, gradle, 'utf8');
-    console.log(`Synced Android build.gradle version -> ${manifest.version} (${manifest.versionCode})`);
+    console.log(
+      `Synced Android build.gradle -> com.zynova.studio v${versionName} (versionCode ${finalVersionCode})`
+    );
   } catch (err) {
-    console.warn('Skipped Gradle version sync:', err?.message || err);
+    console.warn('Skipped Gradle sync:', err?.message || err);
   }
 }

@@ -23,13 +23,53 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      # Reuse the same debug keystore across runs so updates don't conflict
+      # when ZYNOVA_KEYSTORE_BASE64 secret hasn't been configured yet.
+      - name: Cache persistent debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: zynova-android-debug-keystore-v1
+
+      - name: Ensure consistent APK signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ZYNOVA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ZYNOVA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ZYNOVA_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ZYNOVA_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zynova-signing.jks"
+            echo "keystore_path=$RUNNER_TEMP/zynova-signing.jks" >> "$GITHUB_OUTPUT"
+            echo "mode=secret" >> "$GITHUB_OUTPUT"
+            echo "Using permanent ZYNOVA_KEYSTORE_BASE64 signing key (safe in-place updates forever)."
+          else
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore ~/.android/debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Zynova,O=Zynova,C=ID"
+            fi
+            echo "keystore_path=$HOME/.android/debug.keystore" >> "$GITHUB_OUTPUT"
+            echo "mode=debug-cache" >> "$GITHUB_OUTPUT"
+            echo "::warning::ZYNOVA_KEYSTORE_BASE64 secret is not set yet. Falling back to cached debug.keystore."
+          fi
+
       - name: Install dependencies & build web bundle
         run: |
           npm install --legacy-peer-deps
-
           npm run build
 
-      - name: Generate Android Capacitor Project & Build Debug APK
+      - name: Generate Android Capacitor Project & Build APK
+        env:
+          ZYNOVA_GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          ZYNOVA_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ZYNOVA_KEYSTORE_PASSWORD: ${{ secrets.ZYNOVA_KEYSTORE_PASSWORD || 'android' }}
+          ZYNOVA_KEY_ALIAS: ${{ secrets.ZYNOVA_KEY_ALIAS || 'androiddebugkey' }}
+          ZYNOVA_KEY_PASSWORD: ${{ secrets.ZYNOVA_KEY_PASSWORD || secrets.ZYNOVA_KEYSTORE_PASSWORD || 'android' }}
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
 
@@ -41,6 +81,18 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+
+      - name: Print APK signing fingerprint
+        env:
+          ZYNOVA_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ZYNOVA_KEYSTORE_PASSWORD: ${{ secrets.ZYNOVA_KEYSTORE_PASSWORD || 'android' }}
+          ZYNOVA_KEY_ALIAS: ${{ secrets.ZYNOVA_KEY_ALIAS || 'androiddebugkey' }}
+        run: |
+          echo "=== Signing Fingerprint (must match old APK for conflict-free update) ==="
+          keytool -list -v \
+            -keystore "$ZYNOVA_KEYSTORE_PATH" \
+            -storepass "$ZYNOVA_KEYSTORE_PASSWORD" \
+            -alias "$ZYNOVA_KEY_ALIAS" | grep -E "Alias name:|SHA256:|Valid from:" || true
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

@@ -247,7 +247,13 @@ export function UpdateModal({
           )}
         </div>
 
-        <div className="px-5 py-4 border-t border-[var(--border-subtle)] flex items-center gap-2.5">
+        <div className="px-5 py-4 border-t border-[var(--border-subtle)] space-y-2">
+          {isNative && (
+            <p className="text-[10.5px] text-[var(--text-secondary)] text-center leading-snug">
+              Update langsung menimpa APK lama tanpa menghapus playlist atau lagu offline (selama tanda tangan APK sama).
+            </p>
+          )}
+          <div className="flex items-center gap-2.5">
           {hasUpdate ? (
             <>
               <button
@@ -282,6 +288,7 @@ export function UpdateModal({
               Tutup
             </button>
           )}
+          </div>
         </div>
       </div>
     </div>
