@@ -17,7 +17,10 @@ interface NativeDynamicIslandPlugin {
   addListener?: (
     event: 'action',
     cb: (data: { action: DynamicIslandAction }) => void
-  ) => Promise<{ remove: () => void }>;
+  ) =>
+    | { remove?: () => void | Promise<void> }
+    | Promise<{ remove?: () => void | Promise<void> }>
+    | void;
 }
 
 interface CapacitorWindow extends Window {
@@ -103,18 +106,41 @@ export function subscribeNativeDynamicIslandActions(
   if (!plugin || typeof plugin.addListener !== 'function') return () => {};
   let removeFn: (() => void) | null = null;
   let cancelled = false;
-  plugin
-    .addListener('action', (data) => {
-      if (data?.action) onAction(data.action);
-    })
-    .then((handle) => {
-      if (cancelled) {
-        handle.remove();
-      } else {
-        removeFn = handle.remove;
+
+  const safeAttach = (handle: { remove?: () => void | Promise<void> } | null | undefined) => {
+    if (!handle || typeof handle.remove !== 'function') return;
+    const boundRemove = () => {
+      try {
+        const res = handle.remove?.();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // ignore listener cleanup errors
       }
-    })
-    .catch(() => {});
+    };
+    if (cancelled) {
+      boundRemove();
+    } else {
+      removeFn = boundRemove;
+    }
+  };
+
+  try {
+    const ret = plugin.addListener('action', (data) => {
+      if (data?.action) onAction(data.action);
+    });
+    if (ret && typeof (ret as PromiseLike<{ remove?: () => void }>).then === 'function') {
+      (ret as Promise<{ remove?: () => void | Promise<void> }>)
+        .then(safeAttach)
+        .catch(() => {});
+    } else if (ret && typeof ret === 'object') {
+      safeAttach(ret as { remove?: () => void | Promise<void> });
+    }
+  } catch {
+    // ignore gracefully if Capacitor plugin bridge does not support listeners
+  }
+
   return () => {
     cancelled = true;
     removeFn?.();
