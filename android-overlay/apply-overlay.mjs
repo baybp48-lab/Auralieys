@@ -73,3 +73,25 @@ if (fs.existsSync(manifestPath)) {
   fs.writeFileSync(manifestPath, xml, 'utf8');
   console.log('Patched AndroidManifest.xml with overlay permissions & DynamicIslandOverlayService');
 }
+
+// 4. Sync Zynova app icon into Android launcher mipmap folders if present
+const zynovaIconSrc = path.join(rootDir, 'public/pwa-512x512.png');
+const androidResDir = path.join(androidDir, 'app/src/main/res');
+if (fs.existsSync(zynovaIconSrc) && fs.existsSync(androidResDir)) {
+  const mipmapDirs = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi'];
+  let copiedIcons = 0;
+  for (const dir of mipmapDirs) {
+    const dirPath = path.join(androidResDir, dir);
+    if (!fs.existsSync(dirPath)) continue;
+    for (const targetName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+      const targetPath = path.join(dirPath, targetName);
+      if (fs.existsSync(targetPath)) {
+        fs.copyFileSync(zynovaIconSrc, targetPath);
+        copiedIcons++;
+      }
+    }
+  }
+  if (copiedIcons > 0) {
+    console.log(`Synced Zynova launcher icon to ${copiedIcons} Android mipmap assets`);
+  }
+}

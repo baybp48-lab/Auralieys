@@ -1,14 +1,13 @@
 {
-  "appId": "com.auvalys.studio",
-  "appName": "Auvalys Studio",
+  "appId": "com.zynova.studio",
+  "appName": "Zynova",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
-    "androidScheme": "https",
-    "url": "https://auvalys-studio.ai.studio"
+    "androidScheme": "https"
   },
   "android": {
     "allowMixedContent": true,
-    "backgroundColor": "#0a0a0c"
+    "backgroundColor": "#040608"
   }
 }
