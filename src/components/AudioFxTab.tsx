@@ -6,7 +6,6 @@ import {
   CloudRain,
   Coffee,
   Disc3,
-  MicOff,
   Pause,
   Play,
   Plus,
@@ -240,7 +239,7 @@ export function AudioFxTab({
         </div>
         {settings.fxBypass && (
           <p className="text-[11.5px] leading-snug rounded-xl px-3 py-2 bg-amber-400/10 border border-amber-400/25 text-amber-200/90">
-            Mode bersih aktif: semua node EQ, bass, treble, reverb, compressor &amp; karaoke diputus dari jalur audio agar suara jernih tanpa patah-patah.
+            Mode bersih aktif: semua node EQ, bass, treble, reverb &amp; compressor diputus dari jalur audio agar suara jernih tanpa patah-patah.
           </p>
         )}
 
@@ -366,37 +365,21 @@ export function AudioFxTab({
           />
         </div>
 
-        {/* Karaoke & Smooth Pause Fade */}
-        <div className="grid grid-cols-2 gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !settings.karaokeMode;
-              onUpdateSettings({ karaokeMode: next });
-              onToast(next ? 'Mode Karaoke aktif — vokal dikurangi' : 'Mode Karaoke dimatikan');
-            }}
-            className={`tap-press flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl border text-xs font-bold cursor-pointer ${
-              settings.karaokeMode
-                ? 'bg-[#1ed760]/18 border-[#1ed760]/45 text-[#1ed760]'
-                : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-            }`}
-          >
-            <MicOff className="w-3.5 h-3.5 shrink-0" />
-            <span>Karaoke {settings.karaokeMode ? 'ON' : 'OFF'}</span>
-          </button>
+        {/* Smooth Pause Fade */}
+        <div className="pt-1">
           <button
             type="button"
             onClick={() =>
               onUpdateSettings({ smoothPauseFade: !(settings.smoothPauseFade ?? true) })
             }
-            className={`tap-press flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl border text-xs font-bold cursor-pointer ${
+            className={`tap-press w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl border text-xs font-bold cursor-pointer ${
               settings.smoothPauseFade ?? true
                 ? 'bg-sky-500/18 border-sky-400/45 text-sky-400'
                 : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>Fade Halus {settings.smoothPauseFade ?? true ? 'ON' : 'OFF'}</span>
+            <span>Fade Pause Halus {settings.smoothPauseFade ?? true ? 'ON' : 'OFF'}</span>
           </button>
         </div>
 

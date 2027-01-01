@@ -8,7 +8,6 @@ import {
   Coffee,
   Disc3,
   MessageSquareText,
-  MicOff,
   Plus,
   Sparkles,
   Trash2,
@@ -420,33 +419,19 @@ export function SuaraSheet({
               />
             </div>
 
-            {/* Karaoke Vocal Reducer & Smooth Pause Fade */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ karaokeMode: !settings.karaokeMode })}
-                className={`tap-press flex items-center justify-center gap-2 py-2.5 px-3 rounded-[16px] border text-[12px] font-bold cursor-pointer ${
-                  settings.karaokeMode
-                    ? 'bg-[#1ed760]/20 border-[#1ed760]/50 text-[#1ed760]'
-                    : 'bg-white/[0.06] border-white/10 text-white/80'
-                }`}
-              >
-                <MicOff className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Karaoke {settings.karaokeMode ? 'Aktif' : 'Mati'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ smoothPauseFade: !(settings.smoothPauseFade ?? true) })}
-                className={`tap-press flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-[16px] border text-[12px] font-bold cursor-pointer ${
-                  settings.smoothPauseFade ?? true
-                    ? 'bg-sky-500/20 border-sky-400/45 text-sky-300'
-                    : 'bg-white/[0.06] border-white/10 text-white/75'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Fade {settings.smoothPauseFade ?? true ? 'Halus' : 'Cepat'}</span>
-              </button>
-            </div>
+            {/* Smooth Pause Fade */}
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ smoothPauseFade: !(settings.smoothPauseFade ?? true) })}
+              className={`tap-press w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-[16px] border text-[12px] font-bold cursor-pointer ${
+                settings.smoothPauseFade ?? true
+                  ? 'bg-sky-500/20 border-sky-400/45 text-sky-300'
+                  : 'bg-white/[0.06] border-white/10 text-white/75'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Fade Pause {settings.smoothPauseFade ?? true ? 'Halus' : 'Cepat'}</span>
+            </button>
             <button
               type="button"
               onClick={() => onUpdateSettings({ fxBypass: !settings.fxBypass })}

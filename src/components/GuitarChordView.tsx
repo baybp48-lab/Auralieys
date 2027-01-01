@@ -12,7 +12,7 @@ interface ChordShape {
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const OPEN_STRING_MIDI = [40, 45, 50, 55, 59, 64]; // E2 A2 D3 G3 B3 E4
 
-const CHORD_SHAPES: Record<string, ChordShape> = {
+export const CHORD_SHAPES: Record<string, ChordShape> = {
   A: { name: 'A', frets: [-1, 0, 2, 2, 2, 0] },
   Am: { name: 'Am', frets: [-1, 0, 2, 2, 1, 0] },
   C: { name: 'C', frets: [-1, 3, 2, 0, 1, 0] },
@@ -64,7 +64,7 @@ function getChordFrequencies(shape: ChordShape, capo: number): number[] {
     .filter((f) => f > 0);
 }
 
-function ChordDiagram({
+export function ChordDiagram({
   frets,
   size = 'lg',
 }: {

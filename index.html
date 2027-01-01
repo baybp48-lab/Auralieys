@@ -40,19 +40,22 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 14px;
+        gap: 18px;
         padding: 24px;
         box-sizing: border-box;
-        background: radial-gradient(circle at 50% 28%, rgba(30, 215, 96, 0.14), transparent 55%), #030305;
+        background: radial-gradient(circle at 50% 42%, rgba(30, 215, 96, 0.16), transparent 55%), #040608;
         text-align: center;
       }
-      .zynova-boot-ring {
-        width: 38px;
-        height: 38px;
-        border-radius: 9999px;
-        border: 3px solid rgba(255, 255, 255, 0.12);
-        border-top-color: #1ed760;
-        animation: zynovaSpin 0.85s linear infinite;
+      .zynova-boot-emblem {
+        width: 96px;
+        height: 96px;
+        border-radius: 26px;
+        background: linear-gradient(135deg, #0b1512 0%, #0a0c10 55%, #071e15 100%);
+        border: 1px solid rgba(30, 215, 96, 0.35);
+        box-shadow: 0 20px 52px rgba(30, 215, 96, 0.2), 0 12px 28px rgba(0, 0, 0, 0.6);
+        display: flex;
+        align-items: center;
+        justify-content: center;
       }
       .zynova-boot-btn {
         display: none;
@@ -71,10 +74,25 @@
   <body>
     <div id="root">
       <div class="zynova-boot" id="zynova-boot-shell">
-        <div class="zynova-boot-ring" aria-hidden="true"></div>
-        <div style="font-size:18px;font-weight:800;letter-spacing:-0.02em;">Zynova</div>
-        <div id="zynova-boot-msg" style="font-size:12px;color:rgba(245,245,247,0.68);max-width:260px;line-height:1.45;">
-          Memuat pemutar musik studio...
+        <div class="zynova-boot-emblem" aria-hidden="true">
+          <svg width="68" height="68" viewBox="0 0 512 512">
+            <defs>
+              <linearGradient id="zynBootGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#1ed760" />
+                <stop offset="100%" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <circle cx="256" cy="256" r="164" fill="none" stroke="url(#zynBootGrad)" stroke-width="22" opacity="0.24" />
+            <rect x="146" y="212" width="30" height="88" rx="15" fill="url(#zynBootGrad)" />
+            <rect x="194" y="156" width="30" height="200" rx="15" fill="url(#zynBootGrad)" />
+            <rect x="242" y="124" width="30" height="264" rx="15" fill="url(#zynBootGrad)" />
+            <rect x="290" y="170" width="30" height="172" rx="15" fill="url(#zynBootGrad)" />
+            <rect x="338" y="220" width="30" height="72" rx="15" fill="url(#zynBootGrad)" />
+          </svg>
+        </div>
+        <div style="font-size:26px;font-weight:800;letter-spacing:-0.04em;line-height:1;">Zynova</div>
+        <div id="zynova-boot-msg" style="font-size:12px;color:rgba(245,245,247,0.58);max-width:260px;line-height:1.45;">
+          Audio Studio
         </div>
         <button id="zynova-boot-retry" class="zynova-boot-btn" type="button">
           Muat Ulang &amp; Bersihkan Cache

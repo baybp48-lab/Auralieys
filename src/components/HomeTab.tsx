@@ -37,9 +37,13 @@ import { formatIndonesianDate, formatTime } from '../data';
 import {
   HOME_CATEGORIES,
   HomeCategory,
+  YtRecItem,
   fetchSoundFreelyLofiTracks,
   searchOnlineSongs,
   getYouTubeMusicRecommendations,
+  getDailySeedKey,
+  seededShuffle,
+  pickDailyQuery,
 } from '../services/musicSearch';
 import { POPULAR_COMMUNITY_PLAYLISTS, POPULAR_TRACKS } from '../services/popularPlaylists';
 import { PlayerState, Playlist, StudioSettings, Track } from '../types';
@@ -66,6 +70,7 @@ interface HomeTabProps {
   onOpenTrackMenu: (trackId: string) => void;
   onOpenPlaylist: (playlistId: string) => void;
   loadingCommunityId?: string | null;
+  onOpenCommunityPlaylist?: (playlist: Playlist) => void;
   onPlayPlaylist?: (playlist: Playlist, shuffle: boolean) => void;
   onSaveCommunityPlaylist?: (playlist: Playlist) => void;
   onOpenSpotifyImport: () => void;
@@ -76,8 +81,12 @@ interface HomeTabProps {
   onOpenAi: () => void;
   onOpenOffline: () => void;
   onOpenOnlineSearch: (query?: string) => void;
+  onOpenRecap2026?: () => void;
   onClearAllPrompt: () => void;
 }
+
+// Otomatis terhapus pada 10 Januari 2027 pukul 23:59 (11:59 malam) waktu lokal
+export const NEW_YEAR_2027_EXPIRY_MS = new Date(2027, 0, 10, 23, 59, 0, 0).getTime();
 
 function getGreeting(): string {
   const h = new Date().getHours();
@@ -124,6 +133,7 @@ export function HomeTab({
   onOpenTrackMenu,
   onOpenPlaylist,
   loadingCommunityId,
+  onOpenCommunityPlaylist,
   onPlayPlaylist,
   onSaveCommunityPlaylist,
   onOpenSpotifyImport,
@@ -134,6 +144,7 @@ export function HomeTab({
   onOpenAi,
   onOpenOffline,
   onOpenOnlineSearch,
+  onOpenRecap2026,
   onClearAllPrompt,
 }: HomeTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -141,23 +152,53 @@ export function HomeTab({
   const [shelfData, setShelfData] = useState<Record<string, Track[]>>({});
   const [shelfLoading, setShelfLoading] = useState<Record<string, boolean>>({});
   const [shelfError, setShelfError] = useState<Record<string, boolean>>({});
-  const [ytRecs, setYtRecs] = useState<Array<{
-    id: string;
-    title: string;
-    artist: string;
-    duration: number;
-    cover: string;
-    audioUrl: string;
-    previewUrl: string;
-    videoUrl: string;
-    embedUrl: string;
-    mood: string;
-    isYouTubeMusic: boolean;
-  }>>([]);
+  const [dailyKey] = useState<string>(() => getDailySeedKey());
+  const [refreshRound, setRefreshRound] = useState<number>(0);
+  const [ytLoading, setYtLoading] = useState<boolean>(false);
+  const [ytRecs, setYtRecs] = useState<YtRecItem[]>([]);
+  const [nyBannerDismissed, setNyBannerDismissed] = useState(false);
+  const [newYearVisible, setNewYearVisible] = useState<boolean>(
+    () => Date.now() < NEW_YEAR_2027_EXPIRY_MS
+  );
 
   useEffect(() => {
-    getYouTubeMusicRecommendations().then(setYtRecs).catch(() => {});
+    const checkExpiry = () => {
+      if (Date.now() >= NEW_YEAR_2027_EXPIRY_MS) {
+        setNewYearVisible(false);
+        return true;
+      }
+      return false;
+    };
+    if (checkExpiry()) return;
+    const msLeft = NEW_YEAR_2027_EXPIRY_MS - Date.now();
+    const exactTimer =
+      msLeft <= 2_147_483_647
+        ? window.setTimeout(() => setNewYearVisible(false), Math.max(0, msLeft))
+        : null;
+    const pollTimer = window.setInterval(() => {
+      checkExpiry();
+    }, 30000);
+    return () => {
+      if (exactTimer !== null) window.clearTimeout(exactTimer);
+      window.clearInterval(pollTimer);
+    };
   }, []);
+
+  const loadYtDaily = useCallback(async (offset: number) => {
+    setYtLoading(true);
+    try {
+      const list = await getYouTubeMusicRecommendations(offset);
+      setYtRecs(list);
+    } catch {
+      // ignore
+    } finally {
+      setYtLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadYtDaily(refreshRound);
+  }, [loadYtDaily, refreshRound]);
 
   const [sfOpen, setSfOpen] = useState(false);
   const [sfTracks, setSfTracks] = useState<Track[]>([]);
@@ -189,12 +230,14 @@ export function HomeTab({
   const offlineSet = new Set(offlineIds);
   const downloadingSet = new Set(downloadingIds);
 
-  const loadCategory = useCallback(async (cat: HomeCategory) => {
+  const loadCategory = useCallback(async (cat: HomeCategory, offset = 0) => {
     setShelfLoading((prev) => ({ ...prev, [cat.id]: true }));
     setShelfError((prev) => ({ ...prev, [cat.id]: false }));
     try {
-      const results = await searchOnlineSongs(cat.query, 12);
-      setShelfData((prev) => ({ ...prev, [cat.id]: results.slice(0, 10) }));
+      const qTerm = pickDailyQuery(cat.dailyQueries, cat.id, offset) || cat.query;
+      const results = await searchOnlineSongs(qTerm, 12);
+      const shuffled = seededShuffle(results, `${dailyKey}::${cat.id}::${offset}`);
+      setShelfData((prev) => ({ ...prev, [cat.id]: shuffled.slice(0, 10) }));
       if (results.length === 0) {
         setShelfError((prev) => ({ ...prev, [cat.id]: true }));
       }
@@ -203,20 +246,75 @@ export function HomeTab({
     } finally {
       setShelfLoading((prev) => ({ ...prev, [cat.id]: false }));
     }
-  }, []);
+  }, [dailyKey]);
 
-  // Load separated category shelves cleanly on mount
+  // Load separated category shelves cleanly on mount & on daily refresh
   useEffect(() => {
     let cancelled = false;
     HOME_CATEGORIES.forEach((cat, idx) => {
       window.setTimeout(() => {
-        if (!cancelled) loadCategory(cat);
-      }, idx * 90);
+        if (!cancelled) void loadCategory(cat, refreshRound);
+      }, idx * 80);
     });
     return () => {
       cancelled = true;
     };
-  }, [loadCategory]);
+  }, [loadCategory, refreshRound]);
+
+  // Rotate community playlists daily so Home never feels static
+  const dailyCommunityPlaylists = seededShuffle(
+    POPULAR_COMMUNITY_PLAYLISTS,
+    `${dailyKey}::community::${refreshRound}`
+  );
+
+  // Merge live trending songs (from Populer Indonesia + YouTube Music) with daily-shuffled fallback
+  const mapYtRecToTrack = useCallback((r: YtRecItem): Track => ({
+    id: r.id,
+    title: r.title,
+    artist: r.artist,
+    mood: r.mood,
+    duration: r.duration,
+    c1: '#ff0000',
+    c2: '#161821',
+    shape: 'wave',
+    cover: r.cover,
+    tag: 'baru',
+    audioUrl: r.audioUrl,
+    previewUrl: r.previewUrl,
+    videoUrl: r.videoUrl,
+    embedUrl: r.embedUrl,
+    mediaViewMode: 'video',
+    isYouTubeMusic: true,
+    isPreviewOnly: true,
+    fullResolved: false,
+    isCustom: false,
+    synth: { bpm: 110, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' },
+    lyrics: [
+      { t: 0, text: `${r.title} — ${r.artist}` },
+      { t: 25, text: 'Ketuk tombol Gambar/Video di pemutar untuk beralih tampilan' },
+    ],
+  }), []);
+
+  const dailyPopularTracks: Track[] = (() => {
+    const livePopuler = shelfData['populer'] || [];
+    const liveYtTracks = ytRecs.slice(0, 4).map(mapYtRecToTrack);
+    const merged: Track[] = [];
+    const seen = new Set<string>();
+    const addUnique = (tr: Track) => {
+      const k = `${tr.title.toLowerCase().slice(0, 24)}::${tr.artist.toLowerCase().slice(0, 14)}`;
+      if (seen.has(k) || !tr.cover) return;
+      seen.add(k);
+      merged.push(tr);
+    };
+    const fallbackShuffled = seededShuffle(POPULAR_TRACKS, `${dailyKey}::pop-fb::${refreshRound}`);
+    // Prioritize newest live popular & YouTube Music trending songs first
+    for (let i = 0; i < Math.max(livePopuler.length, liveYtTracks.length); i++) {
+      if (livePopuler[i]) addUnique(livePopuler[i]);
+      if (liveYtTracks[i]) addUnique(liveYtTracks[i]);
+    }
+    fallbackShuffled.forEach(addUnique);
+    return merged.slice(0, 12);
+  })();
 
   const spotifyPlaylists = playlists.filter((p) => Boolean(p.spotifyEmbedUrl));
   const filteredTracks = tracks.filter(
@@ -357,6 +455,120 @@ export function HomeTab({
         )}
       </div>
 
+      {/* Kartu Perayaan Tahun Baru 2027 (otomatis terhapus 10 Jan 2027 jam 23:59) */}
+      {!q && activeCatId === 'all' && newYearVisible && !nyBannerDismissed && (
+        <div className="relative overflow-hidden rounded-[24px] p-5 border border-amber-200/20 bg-gradient-to-br from-[#0d1518] via-[#11111d] to-[#1d150c] text-white shadow-[0_20px_48px_-20px_rgba(0,0,0,0.65)]">
+          {/* Atmospheric gold & emerald ambient glow */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-16 -right-12 w-48 h-48 rounded-full bg-amber-400/22 blur-3xl"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-16 -left-10 w-44 h-44 rounded-full bg-[#1ed760]/16 blur-3xl"
+          />
+
+          {/* Orbital Sparkle SVG Art */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 180 180"
+            className="pointer-events-none absolute -right-4 -top-3 w-36 h-36 opacity-80"
+          >
+            <defs>
+              <linearGradient id="ny27ArcGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#fde68a" stopOpacity="0.48" />
+                <stop offset="100%" stopColor="#1ed760" stopOpacity="0.12" />
+              </linearGradient>
+            </defs>
+            <circle cx="96" cy="84" r="64" fill="none" stroke="url(#ny27ArcGrad)" strokeWidth="1" strokeDasharray="3 5" />
+            <circle cx="96" cy="84" r="42" fill="none" stroke="url(#ny27ArcGrad)" strokeWidth="1" opacity="0.7" />
+            <path
+              d="M126 30 L128.5 39.5 L138 42 L128.5 44.5 L126 54 L123.5 44.5 L114 42 L123.5 39.5 Z"
+              fill="#fde68a"
+              className="ny-star-twinkle"
+            />
+            <path
+              d="M72 48 L73.8 54.2 L80 56 L73.8 57.8 L72 64 L70.2 57.8 L64 56 L70.2 54.2 Z"
+              fill="#1ed760"
+              className="ny-star-twinkle"
+              style={{ animationDelay: '0.9s' }}
+            />
+            <path
+              d="M142 96 L143.5 101.5 L149 103 L143.5 104.5 L142 110 L140.5 104.5 L135 103 L140.5 101.5 Z"
+              fill="#facc15"
+              className="ny-star-twinkle"
+              style={{ animationDelay: '1.7s' }}
+            />
+          </svg>
+
+          <div className="relative z-10">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11.5px] font-semibold text-white/65 tabular-nums">
+                <span className="line-through decoration-white/35">2026</span>
+                <span aria-hidden="true" className="text-amber-300/80">→</span>
+                <span className="text-amber-300 font-bold">2027</span>
+                <span aria-hidden="true" className="text-white/30">·</span>
+                <span className="text-white/75">Selamat Tinggal 2026</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNyBannerDismissed(true)}
+                aria-label="Tutup kartu Tahun Baru 2027"
+                className="tap-press w-7 h-7 -mr-1 -mt-1 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-white/65 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <h2
+              className="text-[22px] font-extrabold tracking-[-0.025em] leading-[1.15] text-white mt-2"
+              style={{ textWrap: 'balance' }}
+            >
+              Selamat Tahun Baru{' '}
+              <span className="bg-gradient-to-r from-[#fde68a] via-[#facc15] to-[#1ed760] bg-clip-text text-transparent">
+                2027
+              </span>
+            </h2>
+
+            <p className="text-[12.5px] font-medium text-white/75 leading-relaxed mt-1.5 max-w-[34ch]">
+              Selamat tinggal 2026 — terima kasih atas setiap lagu, kenangan, dan nada hangat yang menemani sepanjang tahun.
+            </p>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (dailyPopularTracks.length > 0) {
+                    onPlayShelfTrack(dailyPopularTracks[0], dailyPopularTracks, 'Mix Tahun Baru 2027');
+                  } else {
+                    onShufflePlay();
+                  }
+                }}
+                className="tap-press min-h-[40px] px-4 py-2 rounded-full bg-gradient-to-r from-[#fde68a] via-[#facc15] to-[#f59e0b] text-[#1a1203] text-[12px] font-extrabold inline-flex items-center gap-1.5 shadow-[0_10px_24px_rgba(245,158,11,0.28)] cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Putar Mix 2027</span>
+              </button>
+              {onOpenRecap2026 && (
+                <button
+                  type="button"
+                  onClick={onOpenRecap2026}
+                  className="tap-press min-h-[40px] px-3.5 py-2 rounded-full bg-white/[0.09] hover:bg-white/[0.15] border border-white/15 text-[12px] font-bold text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Kilas 2026</span>
+                </button>
+              )}
+            </div>
+
+            <div className="mt-3.5 pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-2 text-[11px] text-white/50 tabular-nums">
+              <span>Edisi Tahun Baru Zynova</span>
+              <span>Otomatis berakhir 10 Jan · 23:59</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* YouTube Music & Paling Populer Hub */}
       {!q && activeCatId === 'all' && (() => {
         return (
@@ -374,13 +586,24 @@ export function HomeTab({
                       Rekomendasi pilihan dengan mode video klip &amp; gambar
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenOnlineSearch('lagu indonesia terbaru')}
-                    className="tap-press text-[11.5px] font-semibold text-[var(--text-secondary)] hover:text-[#1ed760] shrink-0 cursor-pointer"
-                  >
-                    Cari
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setRefreshRound((r) => r + 1)}
+                      className="tap-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[#1ed760] cursor-pointer"
+                      title="Ganti pilihan lagu populer hari ini"
+                    >
+                      <RotateCw className={`w-3 h-3 ${ytLoading ? 'animate-spin text-[#1ed760]' : ''}`} />
+                      <span>Segarkan</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenOnlineSearch('lagu viral indonesia terbaru')}
+                      className="tap-press text-[11.5px] font-semibold text-[var(--text-secondary)] hover:text-[#1ed760] shrink-0 cursor-pointer"
+                    >
+                      Cari
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
                   {ytRecs.map((rec) => (
@@ -388,36 +611,10 @@ export function HomeTab({
                       key={rec.id}
                       type="button"
                       onClick={() => {
-                        const mapYtRec = (r: (typeof ytRecs)[number]): Track => ({
-                          id: r.id,
-                          title: r.title,
-                          artist: r.artist,
-                          mood: r.mood,
-                          duration: r.duration,
-                          c1: '#ff0000',
-                          c2: '#161821',
-                          shape: 'wave',
-                          cover: r.cover,
-                          tag: 'baru',
-                          audioUrl: r.audioUrl,
-                          previewUrl: r.previewUrl,
-                          videoUrl: r.videoUrl,
-                          embedUrl: r.embedUrl,
-                          mediaViewMode: 'video',
-                          isYouTubeMusic: true,
-                          isPreviewOnly: true,
-                          fullResolved: false,
-                          isCustom: false,
-                          synth: { bpm: 110, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' },
-                          lyrics: [
-                            { t: 0, text: `${r.title} — ${r.artist}` },
-                            { t: 25, text: 'Ketuk tombol Gambar/Video di pemutar untuk beralih tampilan' },
-                          ],
-                        });
-                        const tr = mapYtRec(rec);
+                        const tr = mapYtRecToTrack(rec);
                         onPlayShelfTrack(
                           tr,
-                          ytRecs.map(mapYtRec),
+                          ytRecs.map(mapYtRecToTrack),
                           'YouTube Music'
                         );
                       }}
@@ -455,13 +652,13 @@ export function HomeTab({
                     <span>Playlist Populer</span>
                   </h2>
                   <p className="text-[11.5px] text-[var(--text-secondary)] mt-0.5">
-                    Kurasi populer pilihan pendengar — ketuk putar atau simpan ke Pustaka
+                    Ketuk sampul untuk melihat isi lagu, tombol putar untuk langsung dengar
                   </p>
                 </div>
               </div>
 
               <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
-                {POPULAR_COMMUNITY_PLAYLISTS.map((pl) => {
+                {dailyCommunityPlaylists.map((pl) => {
                   const isSaved = playlists.some(
                     (p) => p.id === pl.id || p.name.toLowerCase() === pl.name.toLowerCase()
                   );
@@ -477,8 +674,9 @@ export function HomeTab({
                     <div
                       key={pl.id}
                       onClick={() => {
-                        if (isLoadingPl) return;
-                        if (onPlayPlaylist) {
+                        if (onOpenCommunityPlaylist) {
+                          onOpenCommunityPlaylist(pl);
+                        } else if (onPlayPlaylist) {
                           onPlayPlaylist(pl, false);
                         } else if (onSaveCommunityPlaylist) {
                           onSaveCommunityPlaylist(pl);
@@ -628,15 +826,15 @@ export function HomeTab({
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-[15.5px] font-extrabold tracking-[-0.02em] text-[var(--text-primary)]">
-                    Lagu Populer Paling Sering Diputar
+                    Populer &amp; Viral Hari Ini
                   </h2>
                   <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                    Lagu hits teratas siap diputar penuh
+                    Berubah otomatis setiap hari dari Playlist &amp; YouTube Music
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => onPlayShelfTrack(POPULAR_TRACKS[0], POPULAR_TRACKS, 'Lagu Populer')}
+                  onClick={() => onPlayShelfTrack(dailyPopularTracks[0], dailyPopularTracks, 'Populer Hari Ini')}
                   className="tap-press text-xs font-bold text-[#1ed760] cursor-pointer"
                 >
                   Putar Semua
@@ -644,11 +842,11 @@ export function HomeTab({
               </div>
 
               <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
-                {POPULAR_TRACKS.slice(0, 5).map((track, idx) => (
+                {dailyPopularTracks.slice(0, 6).map((track, idx) => (
                   <div
                     key={track.id}
-                    onClick={() => onPlayShelfTrack(track, POPULAR_TRACKS, 'Lagu Populer')}
-                    className="tap-press flex items-center justify-between p-3 gap-3 hover:bg-white/[0.03] cursor-pointer transition-colors"
+                    onClick={() => onPlayShelfTrack(track, dailyPopularTracks, 'Populer Hari Ini')}
+                    className="tap-press flex items-center justify-between p-3 gap-3 hover:bg-white/[0.03] cursor-pointer"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div
@@ -672,8 +870,9 @@ export function HomeTab({
                         <div className="text-[13px] font-bold text-[var(--text-primary)] truncate">
                           {track.title}
                         </div>
-                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                          {track.artist} · {formatTime(track.duration)}
+                        <div className="text-[11px] text-[var(--text-secondary)] truncate flex items-center gap-1">
+                          {track.isYouTubeMusic && <Video className="w-3 h-3 text-red-400 shrink-0" />}
+                          <span className="truncate">{track.artist} · {formatTime(track.duration)}</span>
                         </div>
                       </div>
                     </div>
@@ -682,7 +881,7 @@ export function HomeTab({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onPlayShelfTrack(track, POPULAR_TRACKS, 'Lagu Populer');
+                        onPlayShelfTrack(track, dailyPopularTracks, 'Populer Hari Ini');
                       }}
                       aria-label={`Putar ${track.title}`}
                       className="tap-press w-8 h-8 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:text-[#1ed760] flex items-center justify-center shrink-0 cursor-pointer border border-[var(--border-subtle)]"

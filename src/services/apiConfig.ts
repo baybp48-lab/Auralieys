@@ -1,5 +1,5 @@
 export const DEFAULT_NATIVE_API_BASE =
-  'https://auralieys-studio.ai.studio';
+  'https://ais-pre-i3fk3nhowpftwmyy4sk7y2-409187286390.asia-east1.run.app';
 const API_BASE_STORAGE_KEY = 'zynova_api_base_url';
 const DEAD_HOSTS = ['zynova-studio.ai.studio', 'auvalys-studio.ai.studio'];
 

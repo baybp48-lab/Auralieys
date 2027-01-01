@@ -124,12 +124,50 @@ const ACCENT_PALETTE: [string, string][] = [
 
 const searchCache = new Map<string, Track[]>();
 
+export function getDailySeedKey(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function hashSeedString(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function seededShuffle<T>(items: T[], seedStr: string): T[] {
+  const out = [...items];
+  let seed = hashSeedString(seedStr);
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+export function pickDailyQuery(queries: string[], salt = '', extraOffset = 0): string {
+  if (queries.length === 0) return '';
+  const idx = (hashSeedString(`${getDailySeedKey()}::${salt}`) + extraOffset) % queries.length;
+  return queries[idx];
+}
+
 export interface HomeCategory {
   id: string;
   label: string;
   shortLabel: string;
   subtitle: string;
   query: string;
+  dailyQueries: string[];
   icon: 'gamepad' | 'coffee' | 'flame' | 'sparkles' | 'zap' | 'moon';
   accent: string;
   badgeBg: string;
@@ -143,6 +181,7 @@ export const HOME_CATEGORIES: HomeCategory[] = [
     shortLabel: 'Game',
     subtitle: 'Phonk, bass & beat pemacu adrenalin',
     query: 'phonk',
+    dailyQueries: ['phonk terbaru', 'brazilian phonk viral', 'gaming bass boosted', 'drift phonk hits'],
     icon: 'gamepad',
     accent: '#fb923c',
     badgeBg: 'bg-gradient-to-br from-orange-500 to-red-600',
@@ -154,6 +193,7 @@ export const HOME_CATEGORIES: HomeCategory[] = [
     shortLabel: 'Santai',
     subtitle: 'Lo-fi & musik adem buat rehat',
     query: 'lofi chill',
+    dailyQueries: ['lofi chill beats', 'indie akustik indonesia', 'pop chill indonesia', 'cafe akustik santai'],
     icon: 'coffee',
     accent: '#22d3ee',
     badgeBg: 'bg-gradient-to-br from-cyan-400 to-teal-600',
@@ -165,6 +205,13 @@ export const HOME_CATEGORIES: HomeCategory[] = [
     shortLabel: 'Populer ID',
     subtitle: 'Hits Indonesia yang lagi ramai diputar',
     query: 'pop indonesia',
+    dailyQueries: [
+      'lagu viral indonesia terbaru',
+      'top hits indonesia 2026',
+      'pop indonesia populer',
+      'hits tiktok indonesia terbaru',
+      'lagu indonesia paling dicari',
+    ],
     icon: 'flame',
     accent: '#1ed760',
     badgeBg: 'bg-gradient-to-br from-[#1ed760] to-emerald-700',
@@ -176,6 +223,7 @@ export const HOME_CATEGORIES: HomeCategory[] = [
     shortLabel: 'Fokus',
     subtitle: 'Piano & instrumental biar konsentrasi',
     query: 'piano study',
+    dailyQueries: ['piano study focus', 'instrumental chill belajar', 'jazz cafe study', 'ambient focus music'],
     icon: 'sparkles',
     accent: '#a78bfa',
     badgeBg: 'bg-gradient-to-br from-violet-500 to-indigo-700',
@@ -187,6 +235,7 @@ export const HOME_CATEGORIES: HomeCategory[] = [
     shortLabel: 'Olahraga',
     subtitle: 'Beat kencang buat gym & lari',
     query: 'workout edm',
+    dailyQueries: ['workout edm hits', 'gym hype music', 'running pop energy', 'electro house trending'],
     icon: 'zap',
     accent: '#fb7185',
     badgeBg: 'bg-gradient-to-br from-rose-500 to-red-700',
@@ -198,6 +247,7 @@ export const HOME_CATEGORIES: HomeCategory[] = [
     shortLabel: 'Galau',
     subtitle: 'Lagu galau & indie teman malam',
     query: 'galau indonesia',
+    dailyQueries: ['galau indonesia terbaru', 'lagu sedih indonesia populer', 'indie senja indonesia', 'akustik malam indonesia'],
     icon: 'moon',
     accent: '#f472b6',
     badgeBg: 'bg-gradient-to-br from-pink-500 to-purple-700',
@@ -212,63 +262,77 @@ export async function searchOnlineSongs(query: string, limit = 20): Promise<Trac
   const cached = searchCache.get(cacheKey);
   if (cached && cached.length > 0) return cached;
 
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
-    q
-  )}&media=music&entity=song&limit=${limit}&country=ID`;
+  const [itunesTracks, ytTracks] = await Promise.all([
+    (async () => {
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
+        q
+      )}&media=music&entity=song&limit=${Math.max(6, Math.floor(limit * 0.6))}&country=ID`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const data = (await res.json()) as { results?: ITunesResult[] };
+      const items = Array.isArray(data.results) ? data.results : [];
+      const seenIds = new Set<number>();
+      return items
+        .filter((item) => {
+          if (!item.trackName || !item.previewUrl || seenIds.has(item.trackId)) return false;
+          seenIds.add(item.trackId);
+          return true;
+        })
+        .map((item, idx) => {
+          const [c1, c2] = ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
+          const cover = item.artworkUrl100
+            ? item.artworkUrl100.replace('100x100bb', '600x600bb')
+            : '';
+          const realDuration = item.trackTimeMillis
+            ? Math.max(30, Math.round(item.trackTimeMillis / 1000))
+            : 180;
+          const title = item.trackName || 'Tanpa Judul';
+          const artist = item.artistName || 'Artis';
+          return {
+            id: `it-${item.trackId}`,
+            title,
+            artist,
+            mood: item.primaryGenreName || 'Musik',
+            duration: realDuration,
+            c1,
+            c2,
+            shape: (idx % 3 === 0 ? 'wave' : idx % 3 === 1 ? 'circle' : 'rect') as 'wave' | 'circle' | 'rect',
+            cover,
+            tag: 'baru' as const,
+            audioUrl: item.previewUrl,
+            previewUrl: item.previewUrl,
+            isPreviewOnly: true,
+            fullResolved: false,
+            isCustom: true,
+            synth: { bpm: 112, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' as const },
+            lyrics: [
+              { t: 0, text: `${title} — ${artist}` },
+              { t: Math.round(realDuration * 0.25), text: item.collectionName ? `Album: ${item.collectionName}` : 'Memuat lirik & versi penuh...' },
+              { t: Math.round(realDuration * 0.6), text: 'Ketuk ikon Lirik / Edit untuk tempel lirik .LRC tersinkron' },
+            ],
+          };
+        });
+    })().catch(() => []),
+    searchYouTubeMusic(q, Math.max(6, Math.floor(limit * 0.6))).catch(() => []),
+  ]);
 
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error('Gagal terhubung ke pencarian lagu');
+  const seenKeys = new Set<string>();
+  const merged: Track[] = [];
+  const pushUnique = (t: Track) => {
+    const key = `${t.title.toLowerCase().trim()}::${t.artist.toLowerCase().trim()}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    merged.push(t);
+  };
+
+  ytTracks.forEach(pushUnique);
+  itunesTracks.forEach(pushUnique);
+
+  const finalTracks = merged.slice(0, limit);
+  if (finalTracks.length > 0) {
+    searchCache.set(cacheKey, finalTracks);
   }
-  const data = (await res.json()) as { results?: ITunesResult[] };
-  const items = Array.isArray(data.results) ? data.results : [];
-
-  const seenIds = new Set<number>();
-  const tracks: Track[] = items
-    .filter((item) => {
-      if (!item.trackName || !item.previewUrl || seenIds.has(item.trackId)) return false;
-      seenIds.add(item.trackId);
-      return true;
-    })
-    .map((item, idx) => {
-      const [c1, c2] = ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
-      const cover = item.artworkUrl100
-        ? item.artworkUrl100.replace('100x100bb', '600x600bb')
-        : '';
-      const realDuration = item.trackTimeMillis
-        ? Math.max(30, Math.round(item.trackTimeMillis / 1000))
-        : 180;
-      const title = item.trackName || 'Tanpa Judul';
-      const artist = item.artistName || 'Artis';
-      return {
-        id: `it-${item.trackId}`,
-        title,
-        artist,
-        mood: item.primaryGenreName || 'Musik',
-        duration: realDuration,
-        c1,
-        c2,
-        shape: idx % 3 === 0 ? 'wave' : idx % 3 === 1 ? 'circle' : 'rect',
-        cover,
-        tag: 'baru' as const,
-        audioUrl: item.previewUrl,
-        previewUrl: item.previewUrl,
-        isPreviewOnly: true,
-        fullResolved: false,
-        isCustom: true,
-        synth: { bpm: 112, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' },
-        lyrics: [
-          { t: 0, text: `${title} — ${artist}` },
-          { t: Math.round(realDuration * 0.25), text: item.collectionName ? `Album: ${item.collectionName}` : 'Memuat lirik & versi penuh...' },
-          { t: Math.round(realDuration * 0.6), text: 'Ketuk ikon Lirik / Edit untuk tempel lirik .LRC tersinkron' },
-        ],
-      };
-    });
-
-  if (tracks.length > 0) {
-    searchCache.set(cacheKey, tracks);
-  }
-  return tracks;
+  return finalTracks;
 }
 
 const communityPlaylistCache = new Map<string, Track[]>();
@@ -554,7 +618,18 @@ export function parseYouTubeMusicInput(input: string): {
   return null;
 }
 
-export async function getYouTubeMusicRecommendations(): Promise<Array<{
+const YT_DAILY_CACHE_KEY = 'zynova_daily_yt_recs_v1';
+const YT_DAILY_TRENDING_QUERIES = [
+  'lagu viral indonesia terbaru official music video',
+  'top hits indonesia 2026 official video',
+  'musik populer youtube music indonesia terbaru',
+  'lagu global viral terbaru official music video',
+  'hits tiktok indonesia terbaru official video',
+  'pop indonesia terpopuler minggu ini',
+  'lagu barat hits terbaru official music video',
+];
+
+export type YtRecItem = {
   id: string;
   title: string;
   artist: string;
@@ -566,113 +641,178 @@ export async function getYouTubeMusicRecommendations(): Promise<Array<{
   embedUrl: string;
   mood: string;
   isYouTubeMusic: boolean;
-}>> {
-  return [
-    {
-      id: 'yt-rec-komang',
-      title: 'Komang (Official Music Video)',
-      artist: 'Raim Laode',
-      duration: 223,
-      cover: 'https://i.ytimg.com/vi/vl_3mZx88zw/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/49/a4/63/49a4632e-ed7d-a68f-811b-aaad7b6f8249/mzaf_14945182221016939725.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/49/a4/63/49a4632e-ed7d-a68f-811b-aaad7b6f8249/mzaf_14945182221016939725.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=vl_3mZx88zw',
-      embedUrl: 'https://www.youtube.com/embed/vl_3mZx88zw?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Pop Indonesia · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-tulus',
-      title: 'Hati-Hati di Jalan (Official Music Video)',
-      artist: 'Tulus',
-      duration: 242,
-      cover: 'https://i.ytimg.com/vi/9II3OGZETo4/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/bb/50/cd/bb50cd11-dbbc-f84e-1244-f1b786af7ab4/mzaf_15441108959417505948.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/bb/50/cd/bb50cd11-dbbc-f84e-1244-f1b786af7ab4/mzaf_15441108959417505948.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=9II3OGZETo4',
-      embedUrl: 'https://www.youtube.com/embed/9II3OGZETo4?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Pop Indonesia · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-gala',
-      title: 'Gala Bunga Matahari (Official Video)',
-      artist: 'Sal Priadi',
-      duration: 210,
-      cover: 'https://i.ytimg.com/vi/AQpEIZ8dNcU/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/f2/7c/a1/f27ca1f0-12a3-a7c4-4158-97491a2f1efd/mzaf_7079244332144273794.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/f2/7c/a1/f27ca1f0-12a3-a7c4-4158-97491a2f1efd/mzaf_7079244332144273794.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=AQpEIZ8dNcU',
-      embedUrl: 'https://www.youtube.com/embed/AQpEIZ8dNcU?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Indie Pop · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-sial',
-      title: 'Sial (Official Music Video)',
-      artist: 'Mahalini',
-      duration: 244,
-      cover: 'https://i.ytimg.com/vi/QSWYyoF79oE/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/91/80/9d/91809d97-35d2-8531-cf14-fad1b9350d83/mzaf_13487711256406210167.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/91/80/9d/91809d97-35d2-8531-cf14-fad1b9350d83/mzaf_13487711256406210167.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=QSWYyoF79oE',
-      embedUrl: 'https://www.youtube.com/embed/QSWYyoF79oE?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Galau Pop · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-kupu',
-      title: 'Kupu - Kupu (Official Music Video)',
-      artist: 'Tiara Andini',
-      duration: 242,
-      cover: 'https://i.ytimg.com/vi/SxQEiq4NZqk/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/aa/9c/8b/aa9c8bde-3124-8d3f-94ef-0b6212b399f2/mzaf_5375182623788692896.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/aa/9c/8b/aa9c8bde-3124-8d3f-94ef-0b6212b399f2/mzaf_5375182623788692896.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=SxQEiq4NZqk',
-      embedUrl: 'https://www.youtube.com/embed/SxQEiq4NZqk?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Pop Ceria · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-synth',
-      title: 'Neon Synthwave Night Drive (Live Radio)',
-      artist: 'Lofi Girl Synthwave',
-      duration: 215,
-      cover: 'https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/bd/b8/28/bdb828dd-850d-cc23-d505-eb732924a31d/mzaf_11930869156490308194.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/bd/b8/28/bdb828dd-850d-cc23-d505-eb732924a31d/mzaf_11930869156490308194.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=4xDzrJKXOOY',
-      embedUrl: 'https://www.youtube.com/embed/4xDzrJKXOOY?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Gaming & Synth · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-lofi',
-      title: 'Chill Lo-Fi Beats to Relax & Study',
-      artist: 'Lofi Girl',
-      duration: 237,
-      cover: 'https://i.ytimg.com/vi/rFZHOHl-L8A/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview112/v4/32/31/d6/3231d60c-cfc9-4822-fdfb-d7e6b67cbdcc/mzaf_411373683133964819.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview112/v4/32/31/d6/3231d60c-cfc9-4822-fdfb-d7e6b67cbdcc/mzaf_411373683133964819.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=rFZHOHl-L8A',
-      embedUrl: 'https://www.youtube.com/embed/rFZHOHl-L8A?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Fokus Belajar · YouTube Music',
-      isYouTubeMusic: true,
-    },
-    {
-      id: 'yt-rec-ed',
-      title: 'Shape of You (Official Music Video)',
-      artist: 'Ed Sheeran',
-      duration: 233,
-      cover: 'https://i.ytimg.com/vi/JGwWNGJdvx8/hqdefault.jpg',
-      audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/dd/c3/ae/ddc3aeb1-33dc-73a6-042b-c7d9cd901133/mzaf_2813691836424404100.plus.aac.p.m4a',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/dd/c3/ae/ddc3aeb1-33dc-73a6-042b-c7d9cd901133/mzaf_2813691836424404100.plus.aac.p.m4a',
-      videoUrl: 'https://www.youtube.com/watch?v=JGwWNGJdvx8',
-      embedUrl: 'https://www.youtube.com/embed/JGwWNGJdvx8?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
-      mood: 'Global Pop · YouTube Music',
-      isYouTubeMusic: true,
-    },
-  ];
+};
+
+const FALLBACK_YT_RECS: YtRecItem[] = [
+  {
+    id: 'yt-rec-komang',
+    title: 'Komang (Official Music Video)',
+    artist: 'Raim Laode',
+    duration: 223,
+    cover: 'https://i.ytimg.com/vi/vl_3mZx88zw/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/49/a4/63/49a4632e-ed7d-a68f-811b-aaad7b6f8249/mzaf_14945182221016939725.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/49/a4/63/49a4632e-ed7d-a68f-811b-aaad7b6f8249/mzaf_14945182221016939725.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=vl_3mZx88zw',
+    embedUrl: 'https://www.youtube.com/embed/vl_3mZx88zw?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Pop Indonesia · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-tulus',
+    title: 'Hati-Hati di Jalan (Official Music Video)',
+    artist: 'Tulus',
+    duration: 242,
+    cover: 'https://i.ytimg.com/vi/9II3OGZETo4/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/bb/50/cd/bb50cd11-dbbc-f84e-1244-f1b786af7ab4/mzaf_15441108959417505948.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/bb/50/cd/bb50cd11-dbbc-f84e-1244-f1b786af7ab4/mzaf_15441108959417505948.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=9II3OGZETo4',
+    embedUrl: 'https://www.youtube.com/embed/9II3OGZETo4?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Pop Indonesia · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-gala',
+    title: 'Gala Bunga Matahari (Official Video)',
+    artist: 'Sal Priadi',
+    duration: 210,
+    cover: 'https://i.ytimg.com/vi/AQpEIZ8dNcU/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/f2/7c/a1/f27ca1f0-12a3-a7c4-4158-97491a2f1efd/mzaf_7079244332144273794.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/f2/7c/a1/f27ca1f0-12a3-a7c4-4158-97491a2f1efd/mzaf_7079244332144273794.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=AQpEIZ8dNcU',
+    embedUrl: 'https://www.youtube.com/embed/AQpEIZ8dNcU?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Indie Pop · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-sial',
+    title: 'Sial (Official Music Video)',
+    artist: 'Mahalini',
+    duration: 244,
+    cover: 'https://i.ytimg.com/vi/QSWYyoF79oE/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/91/80/9d/91809d97-35d2-8531-cf14-fad1b9350d83/mzaf_13487711256406210167.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/91/80/9d/91809d97-35d2-8531-cf14-fad1b9350d83/mzaf_13487711256406210167.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=QSWYyoF79oE',
+    embedUrl: 'https://www.youtube.com/embed/QSWYyoF79oE?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Galau Pop · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-kupu',
+    title: 'Kupu - Kupu (Official Music Video)',
+    artist: 'Tiara Andini',
+    duration: 242,
+    cover: 'https://i.ytimg.com/vi/SxQEiq4NZqk/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/aa/9c/8b/aa9c8bde-3124-8d3f-94ef-0b6212b399f2/mzaf_5375182623788692896.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/aa/9c/8b/aa9c8bde-3124-8d3f-94ef-0b6212b399f2/mzaf_5375182623788692896.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=SxQEiq4NZqk',
+    embedUrl: 'https://www.youtube.com/embed/SxQEiq4NZqk?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Pop Ceria · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-synth',
+    title: 'Neon Synthwave Night Drive (Live Radio)',
+    artist: 'Lofi Girl Synthwave',
+    duration: 215,
+    cover: 'https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/bd/b8/28/bdb828dd-850d-cc23-d505-eb732924a31d/mzaf_11930869156490308194.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/bd/b8/28/bdb828dd-850d-cc23-d505-eb732924a31d/mzaf_11930869156490308194.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=4xDzrJKXOOY',
+    embedUrl: 'https://www.youtube.com/embed/4xDzrJKXOOY?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Gaming & Synth · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-lofi',
+    title: 'Chill Lo-Fi Beats to Relax & Study',
+    artist: 'Lofi Girl',
+    duration: 237,
+    cover: 'https://i.ytimg.com/vi/rFZHOHl-L8A/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview112/v4/32/31/d6/3231d60c-cfc9-4822-fdfb-d7e6b67cbdcc/mzaf_411373683133964819.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview112/v4/32/31/d6/3231d60c-cfc9-4822-fdfb-d7e6b67cbdcc/mzaf_411373683133964819.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=rFZHOHl-L8A',
+    embedUrl: 'https://www.youtube.com/embed/rFZHOHl-L8A?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Fokus Belajar · YouTube Music',
+    isYouTubeMusic: true,
+  },
+  {
+    id: 'yt-rec-ed',
+    title: 'Shape of You (Official Music Video)',
+    artist: 'Ed Sheeran',
+    duration: 233,
+    cover: 'https://i.ytimg.com/vi/JGwWNGJdvx8/hqdefault.jpg',
+    audioUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/dd/c3/ae/ddc3aeb1-33dc-73a6-042b-c7d9cd901133/mzaf_2813691836424404100.plus.aac.p.m4a',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/dd/c3/ae/ddc3aeb1-33dc-73a6-042b-c7d9cd901133/mzaf_2813691836424404100.plus.aac.p.m4a',
+    videoUrl: 'https://www.youtube.com/watch?v=JGwWNGJdvx8',
+    embedUrl: 'https://www.youtube.com/embed/JGwWNGJdvx8?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
+    mood: 'Global Pop · YouTube Music',
+    isYouTubeMusic: true,
+  },
+];
+
+export async function getYouTubeMusicRecommendations(rotationOffset = 0): Promise<YtRecItem[]> {
+  const today = getDailySeedKey();
+  const useCache = rotationOffset === 0;
+
+  if (useCache && typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(YT_DAILY_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { date?: string; items?: YtRecItem[] };
+        if (parsed.date === today && Array.isArray(parsed.items) && parsed.items.length >= 4) {
+          return parsed.items;
+        }
+      }
+    } catch {
+      // ignore corrupted cache
+    }
+  }
+
+  try {
+    const q1 = pickDailyQuery(YT_DAILY_TRENDING_QUERIES, 'yt-a', rotationOffset);
+    const q2 = pickDailyQuery(YT_DAILY_TRENDING_QUERIES, 'yt-b', rotationOffset + 2);
+    const [res1, res2] = await Promise.all([
+      searchYouTubeMusic(q1, 8),
+      q2 !== q1 ? searchYouTubeMusic(q2, 6) : Promise.resolve([]),
+    ]);
+    const seen = new Set<string>();
+    const combined: YtRecItem[] = [];
+    for (const tr of [...res1, ...res2]) {
+      const key = `${tr.title.toLowerCase().slice(0, 26)}::${tr.artist.toLowerCase().slice(0, 16)}`;
+      if (seen.has(key) || !tr.cover) continue;
+      seen.add(key);
+      combined.push({
+        id: tr.id,
+        title: tr.title,
+        artist: tr.artist,
+        duration: tr.duration || 210,
+        cover: tr.cover,
+        audioUrl: tr.audioUrl || '',
+        previewUrl: tr.previewUrl || tr.audioUrl || '',
+        videoUrl: tr.videoUrl || '',
+        embedUrl: tr.embedUrl || '',
+        mood: tr.mood || 'Trending · YouTube Music',
+        isYouTubeMusic: true,
+      });
+      if (combined.length >= 10) break;
+    }
+
+    if (combined.length >= 4) {
+      const finalItems = seededShuffle(combined, `${today}::yt::${rotationOffset}`);
+      if (useCache && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(YT_DAILY_CACHE_KEY, JSON.stringify({ date: today, items: finalItems }));
+        } catch {
+          // storage quota full
+        }
+      }
+      return finalItems;
+    }
+  } catch {
+    // fall through to daily-shuffled curated list
+  }
+
+  return seededShuffle(FALLBACK_YT_RECS, `${today}::yt-fallback::${rotationOffset}`);
 }
 
 const ytSearchCache = new Map<string, Track[]>();
@@ -874,7 +1014,7 @@ export async function extractYouTubeMusicPlaylist(inputUrl: string): Promise<Ext
   };
 }
 
-export function parseLrcText(raw: string, fallbackDuration = 30): LyricLine[] {
+export function parseLrcText(raw: string, fallbackDuration = 180): LyricLine[] {
   const lines = raw
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -883,9 +1023,21 @@ export function parseLrcText(raw: string, fallbackDuration = 30): LyricLine[] {
   if (lines.length === 0) return [];
 
   const parsed: LyricLine[] = [];
-  const timeRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  const timeRegex = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const metaRegex = /^\[(ar|ti|al|au|by|length|re|ve|tool|version|id):.*\]$/i;
+  const offsetRegex = /^\[offset:\s*([+-]?\d+)\s*\]$/i;
+  let lrcOffsetSec = 0;
 
   for (const line of lines) {
+    const offsetMatch = line.match(offsetRegex);
+    if (offsetMatch) {
+      const ms = parseInt(offsetMatch[1], 10);
+      if (Number.isFinite(ms)) lrcOffsetSec = ms / 1000;
+      continue;
+    }
+    if (metaRegex.test(line)) continue;
+
+    timeRegex.lastIndex = 0;
     let match: RegExpExecArray | null;
     const timestamps: number[] = [];
     while ((match = timeRegex.exec(line)) !== null) {
@@ -894,7 +1046,12 @@ export function parseLrcText(raw: string, fallbackDuration = 30): LyricLine[] {
       const frac = match[3] ? parseInt(match[3].padEnd(3, '0'), 10) / 1000 : 0;
       timestamps.push(min * 60 + sec + frac);
     }
-    const text = line.replace(timeRegex, '').trim();
+    const inlineWordTagRegex = /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/g;
+    const text = line
+      .replace(timeRegex, '')
+      .replace(inlineWordTagRegex, '')
+      .replace(/^\[[^\]]*\]\s*/, '')
+      .trim();
     if (!text) continue;
     if (timestamps.length > 0) {
       timestamps.forEach((t) => parsed.push({ t, text }));
@@ -903,15 +1060,29 @@ export function parseLrcText(raw: string, fallbackDuration = 30): LyricLine[] {
     }
   }
 
-  // If plain text without timestamps, evenly distribute across duration
+  // If plain text without timestamps, distribute cleanly across full song length weighted by vocal phrase length
   const hasAnyTimestamp = parsed.some((p) => p.t >= 0);
   if (!hasAnyTimestamp) {
-    const step = Math.max(2, fallbackDuration / Math.max(1, parsed.length));
-    return parsed.map((p, i) => ({ t: Math.round(i * step * 10) / 10, text: p.text }));
+    const safeDur = Math.max(45, fallbackDuration);
+    const introPad = safeDur >= 90 ? Math.min(10, Math.round(safeDur * 0.055)) : 2;
+    const usableSpan = Math.max(20, safeDur * 0.9 - introPad);
+    const weights = parsed.map((p) => {
+      const words = p.text.split(/\s+/).filter(Boolean).length;
+      const chars = p.text.replace(/[^\p{L}\p{N}]/gu, '').length;
+      return Math.max(1.2, words * 0.48 + chars * 0.04 + 0.5);
+    });
+    const totalWeight = weights.reduce((acc, w) => acc + w, 0) || 1;
+    let cursor = 0;
+    return parsed.map((p, i) => {
+      const t = Math.round((introPad + (cursor / totalWeight) * usableSpan) * 10) / 10;
+      cursor += weights[i];
+      return { t, text: p.text };
+    });
   }
 
   return parsed
     .filter((p) => p.t >= 0)
+    .map((p) => ({ t: Math.max(0, Math.round((p.t - lrcOffsetSec) * 100) / 100), text: p.text }))
     .sort((a, b) => a.t - b.t);
 }
 
@@ -928,23 +1099,63 @@ export interface FetchedLyricsResult {
   lines: LyricLine[];
   isSynced: boolean;
   found: boolean;
+  sourceDuration?: number;
 }
 
 const lyricsCache = new Map<string, FetchedLyricsResult>();
 
 function cleanLookupTitle(raw: string): string {
   return raw
-    .replace(/\s*\((?:feat\.?|ft\.?|with|prod\.?|remix|version|ver\.?|remaster(?:ed)?|live|acoustic|sped up|slowed)[^)]*\)/gi, '')
+    .replace(
+      /\s*\((?:feat\.?|ft\.?|with|prod\.?|official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?(?:\s*video)?|visualizer|mv)|lyric(?:s)?(?:\s*video)?|lirik|audio|video|mv|version|ver\.?|remaster(?:ed)?|live(?:\s*session|\s*performance)?|acoustic|sped up|slowed|hd|4k|full)[^)]*\)/gi,
+      ''
+    )
     .replace(/\s*\[[^\]]*\]/g, '')
-    .replace(/\s*-\s*(?:single|remaster(?:ed)?|radio edit|live|acoustic|remix).*$/i, '')
+    .replace(
+      /\s*[-–|]\s*(?:single|remaster(?:ed)?|radio edit|live|acoustic|official\s*(?:video|audio|mv|lyric(?:s)?)|lyric(?:s)?\s*video|lirik|mv|full\s*version|hd|4k).*$/i,
+      ''
+    )
+    .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
 function cleanLookupArtist(raw: string): string {
-  return raw.split(/[,&]| feat\.? | ft\.? /i)[0].trim();
+  return raw
+    .replace(/\s*-\s*topic$/i, '')
+    .replace(/\s*official$/i, '')
+    .split(/[,&×x]| feat\.? | ft\.? /i)[0]
+    .trim();
+}
+
+function normalizeCmp(str: string): string {
+  return str
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenOverlapScore(query: string, candidate: string): number {
+  const qNorm = normalizeCmp(query);
+  const cNorm = normalizeCmp(candidate);
+  if (!qNorm || !cNorm) return 0;
+  if (qNorm === cNorm) return 1;
+  if (cNorm.includes(qNorm) || qNorm.includes(cNorm)) return 0.78;
+  const qTokens = new Set(qNorm.split(' ').filter((w) => w.length >= 2));
+  const cTokens = new Set(cNorm.split(' ').filter((w) => w.length >= 2));
+  if (!qTokens.size || !cTokens.size) return 0;
+  let shared = 0;
+  qTokens.forEach((tok) => {
+    if (cTokens.has(tok)) shared += 1;
+  });
+  return shared / Math.max(qTokens.size, cTokens.size);
 }
 
 interface LrcLibRecord {
+  trackName?: string | null;
+  artistName?: string | null;
+  duration?: number | null;
+  instrumental?: boolean;
   syncedLyrics?: string | null;
   plainLyrics?: string | null;
 }
@@ -952,61 +1163,217 @@ interface LrcLibRecord {
 export async function fetchRealLyrics(
   title: string,
   artist: string,
-  fallbackDuration = 180
+  fallbackDuration = 180,
+  forceRefresh = false
 ): Promise<FetchedLyricsResult> {
-  const cleanTitle = cleanLookupTitle(title) || title.trim();
-  const cleanArtist = cleanLookupArtist(artist) || artist.trim();
-  const key = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
-  const cached = lyricsCache.get(key);
-  if (cached) return cached;
+  const rawCleanTitle = cleanLookupTitle(title) || title.trim();
+  // Strip "Artist - Title" prefix if present in YouTube titles
+  const dashSplit = rawCleanTitle.includes(' - ') ? rawCleanTitle.split(' - ') : null;
+  const cleanTitle = dashSplit && dashSplit[1]?.trim() ? dashSplit.slice(1).join(' - ').trim() : rawCleanTitle;
+  const dashArtist = dashSplit?.[0]?.trim() ? cleanLookupArtist(dashSplit[0].trim()) : '';
+  const channelArtist = cleanLookupArtist(artist);
+  const cleanArtist =
+    channelArtist && (!dashArtist || tokenOverlapScore(channelArtist, dashArtist) >= 0.4)
+      ? channelArtist
+      : dashArtist || channelArtist || artist.trim();
+  const isTempoVariant = /\b(sped up|speed up|slowed|reverb|nightcore)\b/i.test(title);
+
+  const targetDur = fallbackDuration > 45 ? fallbackDuration : 0;
+  const durBucket = targetDur > 0 ? Math.round(targetDur / 15) * 15 : 0;
+  const key = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}::${durBucket}`;
+  if (!forceRefresh) {
+    const cached = lyricsCache.get(key);
+    if (cached) return cached;
+  }
+
+  const effectiveFallbackDur = targetDur > 0 ? targetDur : 180;
 
   const parseRecord = (rec: LrcLibRecord | null | undefined): FetchedLyricsResult | null => {
-    if (!rec) return null;
+    if (!rec || rec.instrumental) return null;
+    const recDur = typeof rec.duration === 'number' && rec.duration > 20 ? rec.duration : undefined;
+    const distDur = targetDur > 0 ? targetDur : recDur || effectiveFallbackDur;
     if (rec.syncedLyrics && rec.syncedLyrics.trim()) {
-      const parsed = parseLrcText(rec.syncedLyrics, fallbackDuration);
+      const parsed = parseLrcText(rec.syncedLyrics, distDur);
       if (parsed.length >= 2) {
-        return { lines: parsed, isSynced: true, found: true };
+        return { lines: parsed, isSynced: true, found: true, sourceDuration: recDur };
       }
     }
     if (rec.plainLyrics && rec.plainLyrics.trim()) {
-      const parsed = parseLrcText(rec.plainLyrics, Math.max(30, fallbackDuration));
+      const parsed = parseLrcText(rec.plainLyrics, distDur);
       if (parsed.length >= 2) {
-        return { lines: parsed, isSynced: false, found: true };
+        return { lines: parsed, isSynced: false, found: true, sourceDuration: recDur };
       }
     }
     return null;
   };
 
+  const scoreCandidate = (rec: LrcLibRecord): { score: number; parsed: FetchedLyricsResult } | null => {
+    const parsed = parseRecord(rec);
+    if (!parsed) return null;
+    const lastT = parsed.lines[parsed.lines.length - 1]?.t || 0;
+    const titleScore = tokenOverlapScore(cleanTitle, rec.trackName || '');
+    const artistScore = cleanArtist
+      ? Math.max(
+          tokenOverlapScore(cleanArtist, rec.artistName || ''),
+          channelArtist && channelArtist !== cleanArtist
+            ? tokenOverlapScore(channelArtist, rec.artistName || '')
+            : 0
+        )
+      : 0.4;
+
+    let score = titleScore * 55 + artistScore * 25;
+    if (parsed.isSynced) score += 42;
+    // Reward complete songs with more lyric lines
+    score += Math.min(20, parsed.lines.length * 0.45);
+
+    const refDur = targetDur > 0 ? targetDur : parsed.sourceDuration || 0;
+    if (targetDur > 0 && parsed.sourceDuration) {
+      const diff = Math.abs(parsed.sourceDuration - targetDur);
+      const ratio = parsed.sourceDuration / targetDur;
+      if (diff <= 3) score += 44;
+      else if (diff <= 7) score += 32;
+      else if (diff <= 14) score += 16;
+      else if (!isTempoVariant && (ratio < 0.72 || ratio > 1.38)) score -= 58; // heavily penalize short radio/TikTok edits!
+      else score -= Math.min(35, diff * 0.6);
+    }
+
+    // Coverage check: penalize truncated LRCs that stop halfway through the song
+    if (parsed.isSynced && refDur > 60) {
+      const coverage = lastT / refDur;
+      if (coverage >= 0.72) score += 28;
+      else if (coverage >= 0.56) score += 12;
+      else if (coverage < 0.48) score -= 65; // half-song truncated lyrics!
+    }
+
+    return { score, parsed };
+  };
+
   try {
-    // 1. Exact lookup first
-    const getUrl = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(
-      cleanArtist
-    )}&track_name=${encodeURIComponent(cleanTitle)}`;
-    const r1 = await fetch(getUrl);
-    if (r1.ok) {
-      const rec = (await r1.json()) as LrcLibRecord;
-      const hit = parseRecord(rec);
-      if (hit) {
-        lyricsCache.set(key, hit);
-        return hit;
+    const candidates: LrcLibRecord[] = [];
+    const pickCurrentBest = () => {
+      let curBest: { score: number; parsed: FetchedLyricsResult } | null = null;
+      for (const c of candidates) {
+        const s = scoreCandidate(c);
+        if (s && (!curBest || s.score > curBest.score)) curBest = s;
+      }
+      return curBest;
+    };
+
+    // 1. Exact lookup WITH real duration first (highest accuracy!)
+    if (targetDur > 0) {
+      try {
+        const getDurUrl = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(
+          cleanArtist
+        )}&track_name=${encodeURIComponent(cleanTitle)}&duration=${Math.round(targetDur)}`;
+        const rExact = await fetch(getDurUrl);
+        if (rExact.ok) {
+          const rec = (await rExact.json()) as LrcLibRecord;
+          const scored = scoreCandidate(rec);
+          // Only fast-return if synced, closely duration-matched, and covers the song thoroughly
+          if (
+            scored &&
+            scored.parsed.isSynced &&
+            (!scored.parsed.sourceDuration || Math.abs(scored.parsed.sourceDuration - targetDur) <= 6) &&
+            (scored.parsed.lines[scored.parsed.lines.length - 1]?.t || 0) >= targetDur * 0.58
+          ) {
+            lyricsCache.set(key, scored.parsed);
+            return scored.parsed;
+          }
+          if (rec) candidates.push(rec);
+        }
+      } catch {
+        // continue to fallbacks
       }
     }
 
-    // 2. Fuzzy search fallback (prefer synced lyrics)
-    const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(
-      `${cleanTitle} ${cleanArtist}`
-    )}`;
-    const r2 = await fetch(searchUrl);
-    if (r2.ok) {
-      const list = (await r2.json()) as LrcLibRecord[];
-      if (Array.isArray(list) && list.length > 0) {
-        const syncedFirst = list.find((item) => item.syncedLyrics && item.syncedLyrics.trim());
-        const hit = parseRecord(syncedFirst || list[0]);
-        if (hit) {
-          lyricsCache.set(key, hit);
-          return hit;
-        }
+    // 2. Structured search by track_name + artist_name
+    try {
+      const s1 = `https://lrclib.net/api/search?track_name=${encodeURIComponent(
+        cleanTitle
+      )}&artist_name=${encodeURIComponent(cleanArtist)}`;
+      const r1 = await fetch(s1);
+      if (r1.ok) {
+        const list = (await r1.json()) as LrcLibRecord[];
+        if (Array.isArray(list)) candidates.push(...list);
       }
+    } catch {
+      // continue
+    }
+
+    // 3. Free-text search fallback (title + artist) if no strong synced duration-matched hit yet
+    const bestSoFar1 = pickCurrentBest();
+    const needsBetterMatch =
+      !bestSoFar1 ||
+      !bestSoFar1.parsed.isSynced ||
+      (targetDur > 0 &&
+        bestSoFar1.parsed.sourceDuration !== undefined &&
+        Math.abs(bestSoFar1.parsed.sourceDuration - targetDur) > 8);
+    if (candidates.length < 4 || needsBetterMatch) {
+      try {
+        const s2 = `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`)}`;
+        const r2 = await fetch(s2);
+        if (r2.ok) {
+          const list = (await r2.json()) as LrcLibRecord[];
+          if (Array.isArray(list)) candidates.push(...list);
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    // 4. Title-only fallback (helps when YouTube channel name != official artist name or is a remix/cover)
+    const bestSoFar2 = pickCurrentBest();
+    if (
+      candidates.length === 0 ||
+      !bestSoFar2 ||
+      !bestSoFar2.parsed.isSynced ||
+      bestSoFar2.score < 95
+    ) {
+      try {
+        const s3 = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanTitle)}`;
+        const r3 = await fetch(s3);
+        if (r3.ok) {
+          const list = (await r3.json()) as LrcLibRecord[];
+          if (Array.isArray(list)) candidates.push(...list);
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    // Pick highest-scoring complete candidate
+    const best = pickCurrentBest();
+
+    if (best && best.parsed.lines.length >= 2) {
+      // If winning result is unsynced plainLyrics, re-distribute cleanly across the real song duration
+      if (!best.parsed.isSynced && targetDur > 45) {
+        const rawText = best.parsed.lines.map((l) => l.text).join('\n');
+        const stretched = parseLrcText(rawText, targetDur);
+        const finalHit: FetchedLyricsResult = { lines: stretched, isSynced: false, found: true, sourceDuration: targetDur };
+        lyricsCache.set(key, finalHit);
+        return finalHit;
+      }
+      // If track explicitly indicates sped-up / slowed / nightcore and matched studio master differs >10%, scale timestamps cleanly
+      if (
+        best.parsed.isSynced &&
+        isTempoVariant &&
+        targetDur > 45 &&
+        best.parsed.sourceDuration &&
+        Math.abs(best.parsed.sourceDuration - targetDur) / best.parsed.sourceDuration > 0.1
+      ) {
+        const tempoRatio = targetDur / best.parsed.sourceDuration;
+        const scaled: FetchedLyricsResult = {
+          ...best.parsed,
+          lines: best.parsed.lines.map((l) => ({
+            ...l,
+            t: Math.round(l.t * tempoRatio * 100) / 100,
+          })),
+        };
+        lyricsCache.set(key, scaled);
+        return scaled;
+      }
+      lyricsCache.set(key, best.parsed);
+      return best.parsed;
     }
   } catch {
     // Network error — return not found gracefully

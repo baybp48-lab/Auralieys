@@ -40,15 +40,17 @@ import {
   ShieldCheck,
   Lock,
   UserPen,
-  MicOff,
   Bot,
   FolderDown,
   WifiOff,
   History,
   Moon,
+  Sun,
+  Disc3,
   Wand2,
   BookmarkPlus,
   Video,
+  ListMusic,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
 import { formatTime, SOUND_STYLES } from '../data';
@@ -77,6 +79,9 @@ interface SettingsPagesProps {
   allKnownTracks: Track[];
   playlists: Playlist[];
   selectedPlaylistId: string | null;
+  previewPlaylist?: Playlist | null;
+  loadingCommunityId?: string | null;
+  onSaveCommunityPlaylist?: (pl: Playlist) => void;
   state: PlayerState;
   settings: StudioSettings;
   currentTrack?: Track;
@@ -191,6 +196,9 @@ export function SettingsPages({
   allKnownTracks,
   playlists,
   selectedPlaylistId,
+  previewPlaylist,
+  loadingCommunityId,
+  onSaveCommunityPlaylist,
   state,
   settings,
   currentTrack,
@@ -439,40 +447,44 @@ export function SettingsPages({
     subtitle?: string;
     right?: React.ReactNode;
   }) => (
-    <div className="relative z-10 flex items-center gap-3 px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-main)]/75 backdrop-blur-2xl shrink-0">
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="Kembali"
-        className="tap-press w-10 h-10 rounded-full auv-card text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer"
-      >
-        <ChevronLeft className="w-5 h-5" />
-      </button>
-      <div className="flex-1 min-w-0">
-        <h2 className="text-[19px] font-extrabold tracking-tight text-[var(--text-primary)] truncate leading-tight">
-          {title}
-        </h2>
-        {subtitle && (
-          <p className="text-[11px] font-medium text-[var(--text-secondary)] truncate">{subtitle}</p>
-        )}
+    <header className="relative z-10 border-b border-[var(--border-subtle)] bg-[var(--bg-main)]/80 backdrop-blur-2xl shrink-0">
+      <div className="w-full max-w-5xl mx-auto flex items-center gap-3.5 px-4 sm:px-6 py-3 min-h-[62px]">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Kembali"
+          className="tap-press w-11 h-11 rounded-full auv-card text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer hover:bg-[var(--bg-elevated)] transition-colors"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+        <div className="flex-1 min-w-0">
+          <h2 className="text-[20px] font-extrabold tracking-tight text-[var(--text-primary)] truncate leading-tight">
+            {title}
+          </h2>
+          {subtitle && (
+            <p className="text-[12px] font-medium text-[var(--text-secondary)] truncate mt-0.5">{subtitle}</p>
+          )}
+        </div>
+        {right}
       </div>
-      {right}
-    </div>
+    </header>
   );
 
-  const BackdropAura = ({ tint }: { tint?: string }) => (
-    <div className="pointer-events-none absolute inset-x-0 top-0 h-[260px] overflow-hidden z-0">
-      <div
-        className="w-full h-full opacity-30 dark:opacity-45 blur-[80px]"
-        style={{
-          background:
-            tint ||
-            'radial-gradient(circle at 20% 0%, var(--accent-green), transparent 62%), radial-gradient(circle at 85% 20%, #3b82f6, transparent 58%)',
-        }}
-      />
-      <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[var(--bg-main)]/55 to-[var(--bg-main)]" />
-    </div>
-  );
+  const BackdropAura = ({ tint }: { tint?: string }) => {
+    const trackTint = currentTrack?.c1;
+    const defaultAura = trackTint
+      ? `radial-gradient(circle at 18% 0%, ${trackTint}44, transparent 58%), radial-gradient(circle at 86% 12%, var(--accent-green), transparent 56%)`
+      : 'radial-gradient(circle at 18% 0%, var(--accent-green), transparent 60%), radial-gradient(circle at 86% 15%, #3b82f6, transparent 56%)';
+    return (
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[300px] overflow-hidden z-0">
+        <div
+          className="w-full h-full opacity-25 dark:opacity-38 blur-[88px] transition-all duration-700"
+          style={{ background: tint || defaultAura }}
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[var(--bg-main)]/60 to-[var(--bg-main)]" />
+      </div>
+    );
+  };
 
   const perfChecks = [
     settings.pBlur,
@@ -487,10 +499,22 @@ export function SettingsPages({
   ];
   const perfCount = perfChecks.filter(Boolean).length;
 
-  // D. PENGATURAN (Redesigned Aesthetic Zynova Liquid Glass)
+  // D. PENGATURAN (Redesigned Aesthetic Zynova Studio Glass)
   if (subPage === 'settings') {
     const q = setSearch.trim().toLowerCase();
     const show = (key: string) => !q || key.toLowerCase().includes(q);
+
+    const activeAccentObj =
+      ACCENT_OPTIONS.find((a) => a.id === settings.appAccent) || ACCENT_OPTIONS[0];
+    const layoutLabels: Record<StudioSettings['playerLayout'], string> = {
+      kaca: 'Kaca',
+      klasik: 'Klasik',
+      tegak: 'Tegak',
+      vinyl: 'Vinyl',
+      kaset: 'Kaset',
+    };
+    const qualityOrder: StudioSettings['pbQuality'][] = ['Hemat', 'Seimbang', 'Jernih', 'Hi-Fi'];
+    const layoutOrder: StudioSettings['playerLayout'][] = ['kaca', 'klasik', 'tegak', 'vinyl', 'kaset'];
 
     const SettingsRow = ({
       icon: Icon,
@@ -512,44 +536,53 @@ export function SettingsPages({
       <button
         type="button"
         onClick={onClick}
-        className={`tap-press w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left cursor-pointer transition-colors ${
-          danger ? 'hover:bg-red-500/10' : 'hover:bg-white/[0.035]'
+        className={`tap-press w-full min-h-[64px] flex items-center justify-between gap-3 px-4 py-3.5 text-left cursor-pointer transition-colors ${
+          danger ? 'hover:bg-red-500/10' : 'hover:bg-[var(--bg-elevated)]/55'
         }`}
       >
         <div className="flex items-center gap-3.5 min-w-0">
           <span
-            className={`w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0 ${iconTone}`}
+            className={`w-10 h-10 rounded-[13px] border flex items-center justify-center shrink-0 ${iconTone}`}
           >
-            <Icon className="w-[17px] h-[17px]" />
+            <Icon className="w-[18px] h-[18px]" />
           </span>
           <div className="min-w-0">
             <div
-              className={`text-[14px] font-semibold leading-tight truncate ${
-                danger ? 'text-red-400' : 'text-[var(--text-primary)]'
+              className={`text-[14.5px] font-semibold leading-tight truncate ${
+                danger ? 'text-red-500 dark:text-red-400' : 'text-[var(--text-primary)]'
               }`}
             >
               {title}
             </div>
             <div
-              className={`text-[11.5px] leading-snug truncate mt-0.5 ${
-                danger ? 'text-red-400/70' : 'text-[var(--text-secondary)]'
+              className={`text-[12px] leading-snug truncate mt-0.5 ${
+                danger ? 'text-red-500/75 dark:text-red-400/75' : 'text-[var(--text-secondary)]'
               }`}
             >
               {subtitle}
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {value && (
-            <span className="text-[11.5px] font-medium text-[var(--text-muted)] tabular-nums">
+            <span className="text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums truncate max-w-[135px]">
               {value}
             </span>
           )}
           <ChevronRight
-            className={`w-4 h-4 ${danger ? 'text-red-400/70' : 'text-[var(--text-muted)]'}`}
+            className={`w-4 h-4 ${
+              danger ? 'text-red-500/70 dark:text-red-400/70' : 'text-[var(--text-muted)]'
+            }`}
           />
         </div>
       </button>
+    );
+
+    const SectionHeading = ({ title, note }: { title: string; note: string }) => (
+      <div className="flex items-baseline justify-between gap-2 px-1">
+        <h3 className="text-[13.5px] font-bold tracking-tight text-[var(--text-primary)]">{title}</h3>
+        <span className="text-[11.5px] font-medium text-[var(--text-muted)] truncate">{note}</span>
+      </div>
     );
 
     const hasAudioRows =
@@ -570,332 +603,473 @@ export function SettingsPages({
       show('keamanan pin kunci privasi password lock') ||
       show('zynova ai asisten chat tanya') ||
       show('umum bahasa info');
+    const hasDangerRow = show('hapus semua reset data');
+    const hasProfileCard = show('akun profil nama statistik');
+    const hasAnyResults =
+      hasAudioRows || hasLookRows || hasDataRows || hasMoreRows || hasDangerRow || hasProfileCard;
 
     return (
       <section className="page-enter absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura />
-        <Header title="Pengaturan" subtitle="Zynova · Suara & Personalisasi" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-2 pb-40 space-y-6">
-          {/* Minimal Search Input */}
-          <div className="flex items-center gap-2.5 rounded-full bg-white/[0.05] border border-white/[0.08] px-4 py-2.5">
-            <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-            <input
-              type="text"
-              value={setSearch}
-              onChange={(e) => setSetSearch(e.target.value)}
-              placeholder="Cari pengaturan..."
-              className="flex-1 bg-transparent border-none outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-            />
-            {setSearch && (
-              <button
-                type="button"
-                onClick={() => setSetSearch('')}
-                aria-label="Hapus pencarian"
-                className="w-5 h-5 rounded-full bg-white/10 text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
-          </div>
+        <Header title="Pengaturan" subtitle="Zynova · Suara, tampilan & personalisasi" />
 
-          {/* Refined Profile Card */}
-          {show('akun profil nama statistik') && (
-            <div className="relative overflow-hidden rounded-[24px] p-4 border border-white/[0.09] bg-gradient-to-br from-[#121a17] via-[#0e1015] to-[#14121b] text-white">
-              <div className="pointer-events-none absolute -top-14 -right-10 w-36 h-36 rounded-full bg-[#1ed760]/18 blur-3xl" />
-              <div className="relative flex items-center gap-3.5">
-                <button
-                  type="button"
-                  onClick={onOpenEditProfile}
-                  className="tap-press w-13 h-13 rounded-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] font-black text-lg flex items-center justify-center shrink-0 overflow-hidden cursor-pointer ring-2 ring-white/15"
-                  aria-label="Edit profil"
-                >
-                  {authUser?.photoURL ? (
-                    <img
-                      src={authUser.photoURL}
-                      alt={settings.profileName || 'Zynova User'}
-                      className="w-full h-full object-cover"
-                      referrerPolicy="no-referrer"
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[348px_1fr] gap-6 lg:gap-7 items-start">
+            {/* LEFT COLUMN: Identity Card & Quick Studio Deck */}
+            <div className="space-y-4 lg:sticky lg:top-4">
+              {hasProfileCard && (
+                <div className="relative overflow-hidden rounded-[26px] p-5 border border-[var(--border-subtle)] bg-[var(--bg-panel)] shadow-[0_20px_48px_-24px_rgba(0,0,0,0.45)]">
+                  <div
+                    className="pointer-events-none absolute -top-16 -right-12 w-44 h-44 rounded-full opacity-20 dark:opacity-25 blur-3xl"
+                    style={{ background: currentTrack?.c1 || activeAccentObj.swatch }}
+                  />
+                  <div className="relative flex items-center gap-3.5">
+                    <button
+                      type="button"
+                      onClick={onOpenEditProfile}
+                      className="tap-press w-14 h-14 rounded-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] font-black text-xl flex items-center justify-center shrink-0 overflow-hidden cursor-pointer ring-2 ring-[var(--border-glass)] shadow-md"
+                      aria-label="Edit profil"
+                    >
+                      {authUser?.photoURL ? (
+                        <img
+                          src={authUser.photoURL}
+                          alt={settings.profileName || 'Zynova User'}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        (settings.profileName || 'Z').trim().charAt(0).toUpperCase()
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenEditProfile}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="text-[17px] font-extrabold tracking-tight text-[var(--text-primary)] truncate">
+                        {settings.profileName || 'Zynova User'}
+                      </div>
+                      <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                        {settings.profileHandle || '@zynova'} · Edit profil
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onBackupNow}
+                      className="tap-press min-h-[38px] px-3.5 py-2 rounded-full bg-[var(--bg-elevated)]/85 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11.5px] font-bold text-[var(--text-primary)] cursor-pointer shrink-0 transition-colors"
+                    >
+                      Cadangkan
+                    </button>
+                  </div>
+
+                  {/* Clean Hairline Stats Strip */}
+                  <div className="relative grid grid-cols-3 divide-x divide-[var(--border-subtle)] my-4 py-3.5 border-y border-[var(--border-subtle)]">
+                    <div className="text-center px-2">
+                      <div className="text-[17px] font-extrabold text-[var(--text-primary)] tabular-nums">
+                        {tracks.length}
+                      </div>
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5">Lagu</div>
+                    </div>
+                    <div className="text-center px-2">
+                      <div className="text-[17px] font-extrabold text-[var(--text-primary)] tabular-nums">
+                        {playlists.length}
+                      </div>
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5">Playlist</div>
+                    </div>
+                    <div className="text-center px-2">
+                      <div className="text-[17px] font-extrabold text-[var(--text-primary)] tabular-nums">
+                        {state.likes.length}
+                      </div>
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] mt-0.5">Favorit</div>
+                    </div>
+                  </div>
+
+                  <div className="relative">
+                    <GoogleAuthCard
+                      user={authUser}
+                      authLoading={authLoading}
+                      syncing={cloudSyncing}
+                      onSignIn={onGoogleSignIn}
+                      onSignOut={onGoogleSignOut}
+                      onSyncNow={onSyncCloudNow}
+                      compact
                     />
-                  ) : (
-                    (settings.profileName || 'Z').trim().charAt(0).toUpperCase()
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenEditProfile}
-                  className="min-w-0 flex-1 text-left cursor-pointer"
-                >
-                  <div className="text-[16.5px] font-bold tracking-tight truncate">
-                    {settings.profileName || 'Zynova User'}
                   </div>
-                  <div className="text-[12px] text-white/55 truncate mt-0.5">
-                    {settings.profileHandle || '@zynova'} · Ketuk untuk edit profil
+
+                  <div className="relative mt-3 pt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+                    <span className="truncate">Cadangan: {state.lastBackup}</span>
+                    <button
+                      type="button"
+                      onClick={onRestoreBackup}
+                      className="text-[#1ed760] font-bold cursor-pointer shrink-0 inline-flex items-center gap-1 py-1 px-2 -mr-2 rounded-lg hover:bg-[#1ed760]/10 transition-colors"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Pulihkan</span>
+                    </button>
                   </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={onBackupNow}
-                  className="tap-press px-3 py-1.5 rounded-full bg-white/[0.09] hover:bg-white/[0.15] text-[11.5px] font-semibold text-white cursor-pointer shrink-0"
-                >
-                  Cadangkan
-                </button>
-              </div>
+                </div>
+              )}
 
-              {/* Clean Hairline Stats Strip */}
-              <div className="relative grid grid-cols-3 divide-x divide-white/[0.08] mt-4 pt-3.5 border-t border-white/[0.07]">
-                <div className="text-center px-2">
-                  <div className="text-[16px] font-bold tabular-nums">{tracks.length}</div>
-                  <div className="text-[10.5px] text-white/50 mt-0.5">Lagu</div>
-                </div>
-                <div className="text-center px-2">
-                  <div className="text-[16px] font-bold tabular-nums">{playlists.length}</div>
-                  <div className="text-[10.5px] text-white/50 mt-0.5">Playlist</div>
-                </div>
-                <div className="text-center px-2">
-                  <div className="text-[16px] font-bold tabular-nums">{state.likes.length}</div>
-                  <div className="text-[10.5px] text-white/50 mt-0.5">Favorit</div>
-                </div>
-              </div>
+              {/* Quick Studio Controls Bento Deck (hidden while filtering search) */}
+              {!q && (
+                <div className="space-y-2">
+                  <SectionHeading title="Kontrol Cepat" note="Ketuk untuk ubah" />
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
+                        onUpdateSettings({ theme: nextTheme, appAutoTheme: false });
+                        onToast(nextTheme === 'dark' ? 'Tema Gelap aktif' : 'Tema Terang aktif');
+                      }}
+                      className="tap-press min-h-[82px] rounded-[20px] p-3.5 auv-card hover:bg-[var(--bg-elevated)]/60 text-left flex flex-col justify-between cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="w-8 h-8 rounded-[10px] bg-amber-500/12 border border-amber-500/20 text-amber-500 dark:text-amber-300 flex items-center justify-center">
+                          {settings.theme === 'dark' ? (
+                            <Moon className="w-4 h-4" />
+                          ) : (
+                            <Sun className="w-4 h-4" />
+                          )}
+                        </span>
+                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">Tema</span>
+                      </div>
+                      <div className="text-[13.5px] font-bold text-[var(--text-primary)] truncate mt-2">
+                        {settings.appAutoTheme
+                          ? 'Otomatis'
+                          : settings.theme === 'dark'
+                          ? 'Gelap'
+                          : 'Terang'}
+                      </div>
+                    </button>
 
-              <div className="relative mt-3.5">
-                <GoogleAuthCard
-                  user={authUser}
-                  authLoading={authLoading}
-                  syncing={cloudSyncing}
-                  onSignIn={onGoogleSignIn}
-                  onSignOut={onGoogleSignOut}
-                  onSyncNow={onSyncCloudNow}
-                  compact
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = ACCENT_OPTIONS.findIndex((a) => a.id === settings.appAccent);
+                        const next = ACCENT_OPTIONS[(idx + 1) % ACCENT_OPTIONS.length];
+                        onUpdateSettings({ appAccent: next.id });
+                        onToast(`Aksen warna: ${next.label}`);
+                      }}
+                      className="tap-press min-h-[82px] rounded-[20px] p-3.5 auv-card hover:bg-[var(--bg-elevated)]/60 text-left flex flex-col justify-between cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="w-8 h-8 rounded-[10px] bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] flex items-center justify-center">
+                          <span
+                            className="w-4 h-4 rounded-full shadow-sm ring-2 ring-white/25"
+                            style={{ backgroundColor: activeAccentObj.swatch }}
+                          />
+                        </span>
+                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">Aksen</span>
+                      </div>
+                      <div className="text-[13.5px] font-bold text-[var(--text-primary)] truncate mt-2">
+                        {activeAccentObj.label}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next =
+                          qualityOrder[(qualityOrder.indexOf(settings.pbQuality) + 1) % qualityOrder.length];
+                        onUpdateSettings({ pbQuality: next });
+                        onToast(`Kualitas audio: ${next}`);
+                      }}
+                      className="tap-press min-h-[82px] rounded-[20px] p-3.5 auv-card hover:bg-[var(--bg-elevated)]/60 text-left flex flex-col justify-between cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="w-8 h-8 rounded-[10px] bg-emerald-500/12 border border-emerald-500/20 text-[#1ed760] flex items-center justify-center">
+                          <SignalHigh className="w-4 h-4" />
+                        </span>
+                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">Audio</span>
+                      </div>
+                      <div className="text-[13.5px] font-bold text-[var(--text-primary)] truncate mt-2 tabular-nums">
+                        {settings.pbQuality}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next =
+                          layoutOrder[(layoutOrder.indexOf(settings.playerLayout) + 1) % layoutOrder.length];
+                        onUpdateSettings({ playerLayout: next });
+                        onToast(`Gaya pemutar: ${layoutLabels[next]}`);
+                      }}
+                      className="tap-press min-h-[82px] rounded-[20px] p-3.5 auv-card hover:bg-[var(--bg-elevated)]/60 text-left flex flex-col justify-between cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="w-8 h-8 rounded-[10px] bg-violet-500/12 border border-violet-500/20 text-violet-500 dark:text-violet-300 flex items-center justify-center">
+                          <Disc3 className="w-4 h-4" />
+                        </span>
+                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">Pemutar</span>
+                      </div>
+                      <div className="text-[13.5px] font-bold text-[var(--text-primary)] truncate mt-2">
+                        {layoutLabels[settings.playerLayout] || 'Kaca'}
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* RIGHT COLUMN: Search & Categorized Settings */}
+            <div className="space-y-6 min-w-0">
+              <div className="flex items-center gap-3 rounded-[18px] bg-[var(--bg-card)] border border-[var(--border-subtle)] focus-within:border-[#1ed760]/55 px-4 min-h-[48px] transition-colors shadow-[var(--glass-rim)]">
+                <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                <input
+                  type="text"
+                  value={setSearch}
+                  onChange={(e) => setSetSearch(e.target.value)}
+                  placeholder="Cari pengaturan, suara, lirik, tema..."
+                  className="flex-1 bg-transparent border-none outline-none text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
+                {setSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSetSearch('')}
+                    aria-label="Hapus pencarian"
+                    className="w-8 h-8 -mr-1 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
-              <div className="relative mt-2.5 text-[11px] text-white/45 flex items-center justify-between gap-2">
-                <span className="truncate">Cadangan: {state.lastBackup}</span>
-                <button
-                  type="button"
-                  onClick={onRestoreBackup}
-                  className="text-[#1ed760] font-semibold cursor-pointer shrink-0 inline-flex items-center gap-1 hover:opacity-80"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Pulihkan</span>
-                </button>
-              </div>
-            </div>
-          )}
+              {!hasAnyResults ? (
+                <div className="auv-card rounded-[24px] p-8 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-muted)] flex items-center justify-center mx-auto">
+                    <Search className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[15px] font-bold text-[var(--text-primary)]">
+                      Pengaturan tidak ditemukan
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Tidak ada menu yang cocok dengan &ldquo;{setSearch}&rdquo;.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSetSearch('')}
+                    className="tap-press px-4 py-2 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-bold cursor-pointer"
+                  >
+                    Tampilkan Semua
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Group 1: Audio & Lirik */}
+                  {hasAudioRows && (
+                    <div className="space-y-2.5">
+                      <SectionHeading title="Audio & Lirik" note="Kualitas suara & tampilan lirik" />
+                      <div className="auv-card rounded-[24px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+                        {show('pemutaran kualitas suara kecepatan sleep timer') && (
+                          <SettingsRow
+                            icon={Headphones}
+                            iconTone="bg-emerald-500/12 border-emerald-500/20 text-emerald-600 dark:text-[#1ed760]"
+                            title="Pemutaran"
+                            subtitle="Kualitas audio, crossfade & timer tidur"
+                            value={
+                              sleepRemainingSec !== null
+                                ? `${formatTime(sleepRemainingSec)}`
+                                : `${settings.pbQuality} · ${settings.pbSpeed}×`
+                            }
+                            onClick={() => onOpenSub('playback')}
+                          />
+                        )}
+                        {show('equalizer audio fx bass treble') && (
+                          <SettingsRow
+                            icon={SlidersHorizontal}
+                            iconTone="bg-sky-500/12 border-sky-500/20 text-sky-600 dark:text-[#38bdf8]"
+                            title="Audio FX & Equalizer"
+                            subtitle={`Preset ${settings.eqPreset} · Bass ${
+                              settings.bass > 0 ? `+${settings.bass}` : settings.bass
+                            } dB`}
+                            value={`${settings.volumeBoost ?? 100}%`}
+                            onClick={onOpenFxTab}
+                          />
+                        )}
+                        {show('lirik gaya ukuran lrc') && (
+                          <SettingsRow
+                            icon={AlignLeft}
+                            iconTone="bg-violet-500/12 border-violet-500/20 text-violet-600 dark:text-[#a78bfa]"
+                            title="Lirik"
+                            subtitle={`Gaya ${settings.lyrStyle} · sinkronisasi otomatis`}
+                            value={`${settings.lyrSize}px`}
+                            onClick={() => onOpenSub('lyrics')}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
 
-          {/* Group 1: Audio & Lirik */}
-          {hasAudioRows && (
-            <div className="space-y-2">
-              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
-                Audio &amp; Lirik
-              </div>
-              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
-                {show('pemutaran kualitas suara kecepatan sleep timer') && (
-                  <SettingsRow
-                    icon={Headphones}
-                    iconTone="bg-[#1ed760]/15 text-[#1ed760]"
-                    title="Pemutaran"
-                    subtitle="Kualitas, crossfade & timer tidur"
-                    value={
-                      sleepRemainingSec !== null
-                        ? `${formatTime(sleepRemainingSec)}`
-                        : `${settings.pbQuality} · ${settings.pbSpeed}×`
-                    }
-                    onClick={() => onOpenSub('playback')}
-                  />
-                )}
-                {show('equalizer audio fx bass treble') && (
-                  <SettingsRow
-                    icon={SlidersHorizontal}
-                    iconTone="bg-[#38bdf8]/15 text-[#38bdf8]"
-                    title="Audio FX & Equalizer"
-                    subtitle={`Preset ${settings.eqPreset} · Bass ${
-                      settings.bass > 0 ? `+${settings.bass}` : settings.bass
-                    } dB`}
-                    value={`${settings.volumeBoost ?? 100}%`}
-                    onClick={onOpenFxTab}
-                  />
-                )}
-                {show('lirik gaya ukuran lrc') && (
-                  <SettingsRow
-                    icon={AlignLeft}
-                    iconTone="bg-[#a78bfa]/15 text-[#a78bfa]"
-                    title="Lirik"
-                    subtitle={`Gaya ${settings.lyrStyle} · sinkronisasi otomatis`}
-                    value={`${settings.lyrSize}px`}
-                    onClick={() => onOpenSub('lyrics')}
-                  />
-                )}
-              </div>
-            </div>
-          )}
+                  {/* Group 2: Tampilan & Performa */}
+                  {hasLookRows && (
+                    <div className="space-y-2.5">
+                      <SectionHeading title="Tampilan & Performa" note="Atmosfer visual & kelancaran FPS" />
+                      <div className="auv-card rounded-[24px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+                        {show('tampilan tema gelap terang aksen kaca') && (
+                          <SettingsRow
+                            icon={Palette}
+                            iconTone="bg-pink-500/12 border-pink-500/20 text-pink-600 dark:text-[#f472b6]"
+                            title="Tampilan"
+                            subtitle="Tema, aksen warna, atmosfer & gaya kaca"
+                            value={
+                              settings.appAutoTheme
+                                ? 'Auto'
+                                : settings.theme === 'dark'
+                                ? 'Gelap'
+                                : 'Terang'
+                            }
+                            onClick={() => onOpenSub('appearance')}
+                          />
+                        )}
+                        {show('dynamic island widget kapsul') && (
+                          <SettingsRow
+                            icon={Smartphone}
+                            iconTone="bg-cyan-500/12 border-cyan-500/20 text-cyan-600 dark:text-[#22d3ee]"
+                            title="Dynamic Island & Widget"
+                            subtitle={
+                              settings.diEnabled
+                                ? `Aktif di luar aplikasi · Gaya ${settings.diStyle}`
+                                : 'Kapsul luar aplikasi nonaktif'
+                            }
+                            value={settings.diEnabled ? 'Aktif' : 'Mati'}
+                            onClick={() => onOpenSub('island')}
+                          />
+                        )}
+                        {show('performa fps kaca blur') && (
+                          <SettingsRow
+                            icon={Gauge}
+                            iconTone="bg-orange-500/12 border-orange-500/20 text-orange-600 dark:text-[#fb923c]"
+                            title="Performa & Kelancaran"
+                            subtitle="Atur animasi & intensitas efek kaca"
+                            value={settings.perfMode}
+                            onClick={() => onOpenSub('performance')}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
 
-          {/* Group 2: Tampilan & Performa */}
-          {hasLookRows && (
-            <div className="space-y-2">
-              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
-                Tampilan &amp; Performa
-              </div>
-              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
-                {show('tampilan tema gelap terang aksen kaca') && (
-                  <SettingsRow
-                    icon={Palette}
-                    iconTone="bg-[#f472b6]/15 text-[#f472b6]"
-                    title="Tampilan"
-                    subtitle={`Tema, warna aksen & gaya pemutar`}
-                    value={
-                      settings.appAutoTheme
-                        ? 'Auto'
-                        : settings.theme === 'dark'
-                        ? 'Gelap'
-                        : 'Terang'
-                    }
-                    onClick={() => onOpenSub('appearance')}
-                  />
-                )}
-                {show('dynamic island widget kapsul') && (
-                  <SettingsRow
-                    icon={Smartphone}
-                    iconTone="bg-[#22d3ee]/15 text-[#22d3ee]"
-                    title="Dynamic Island & Widget"
-                    subtitle={
-                      settings.diEnabled
-                        ? `Hanya di luar APK · Gaya ${settings.diStyle}`
-                        : 'Kapsul luar APK nonaktif'
-                    }
-                    value={settings.diEnabled ? 'Aktif' : 'Mati'}
-                    onClick={() => onOpenSub('island')}
-                  />
-                )}
-                {show('performa fps kaca blur') && (
-                  <SettingsRow
-                    icon={Gauge}
-                    iconTone="bg-[#fb923c]/15 text-[#fb923c]"
-                    title="Performa & Kelancaran"
-                    subtitle={`Atur animasi & kualitas efek layar`}
-                    value={settings.perfMode}
-                    onClick={() => onOpenSub('performance')}
-                  />
-                )}
-              </div>
-            </div>
-          )}
+                  {/* Group 3: Pustaka & Data */}
+                  {hasDataRows && (
+                    <div className="space-y-2.5">
+                      <SectionHeading title="Pustaka & Data" note="Impor tautan, offline & cadangan" />
+                      <div className="auv-card rounded-[24px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+                        {show('spotify youtube link musik playlist') && (
+                          <SettingsRow
+                            icon={Link2}
+                            iconTone="bg-emerald-500/12 border-emerald-500/20 text-emerald-600 dark:text-[#1ed760]"
+                            title="Impor Musik dari Link"
+                            subtitle="YouTube Music, Spotify, atau tautan lagu"
+                            onClick={onOpenSpotifyImport}
+                          />
+                        )}
+                        {show('musik offline unduh download simpan lokal') && (
+                          <SettingsRow
+                            icon={WifiOff}
+                            iconTone="bg-teal-500/12 border-teal-500/20 text-teal-600 dark:text-[#34d399]"
+                            title="Musik Offline"
+                            subtitle="Putar koleksi lagu tanpa kuota internet"
+                            value={`${offlineList.length} lagu · ${formatBytes(totalOfflineBytes)}`}
+                            onClick={() => onOpenSub('offline')}
+                          />
+                        )}
+                        {show('ekspor backup json simpan cadangan') && (
+                          <SettingsRow
+                            icon={Download}
+                            iconTone="bg-blue-500/12 border-blue-500/20 text-blue-600 dark:text-[#60a5fa]"
+                            title="Ekspor Backup JSON"
+                            subtitle="Simpan semua lagu, playlist & pengaturan"
+                            onClick={onExportJson}
+                          />
+                        )}
+                        {show('impor restore json pulihkan cadangan') && (
+                          <SettingsRow
+                            icon={Upload}
+                            iconTone="bg-indigo-500/12 border-indigo-500/20 text-indigo-600 dark:text-[#818cf8]"
+                            title="Impor Backup JSON"
+                            subtitle="Pulihkan pustaka dari file .json"
+                            onClick={onImportJson}
+                          />
+                        )}
+                        {show('data penyimpanan cache') && (
+                          <SettingsRow
+                            icon={HardDrive}
+                            iconTone="bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                            title="Penyimpanan Lokal"
+                            subtitle={`${playlists.length} playlist tersimpan di perangkat`}
+                            value={`${tracks.length} lagu`}
+                            onClick={() =>
+                              onToast(`${tracks.length} lagu & ${offlineList.length} file offline tersimpan`)
+                            }
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
 
-          {/* Group 3: Pustaka & Data */}
-          {hasDataRows && (
-            <div className="space-y-2">
-              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
-                Pustaka &amp; Data
-              </div>
-              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
-                {show('spotify youtube link musik playlist') && (
-                  <SettingsRow
-                    icon={Link2}
-                    iconTone="bg-[#1ed760]/15 text-[#1ed760]"
-                    title="Impor Musik dari Link"
-                    subtitle="YouTube Music, Spotify, atau tautan lagu"
-                    onClick={onOpenSpotifyImport}
-                  />
-                )}
-                {show('musik offline unduh download simpan lokal') && (
-                  <SettingsRow
-                    icon={WifiOff}
-                    iconTone="bg-[#34d399]/15 text-[#34d399]"
-                    title="Musik Offline"
-                    subtitle={`Putar tanpa internet`}
-                    value={`${offlineList.length} lagu · ${formatBytes(totalOfflineBytes)}`}
-                    onClick={() => onOpenSub('offline')}
-                  />
-                )}
-                {show('ekspor backup json simpan cadangan') && (
-                  <SettingsRow
-                    icon={Download}
-                    iconTone="bg-[#60a5fa]/15 text-[#60a5fa]"
-                    title="Ekspor Backup JSON"
-                    subtitle="Simpan semua lagu, playlist & pengaturan"
-                    onClick={onExportJson}
-                  />
-                )}
-                {show('impor restore json pulihkan cadangan') && (
-                  <SettingsRow
-                    icon={Upload}
-                    iconTone="bg-[#818cf8]/15 text-[#818cf8]"
-                    title="Impor Backup JSON"
-                    subtitle="Pulihkan pustaka dari file .json"
-                    onClick={onImportJson}
-                  />
-                )}
-                {show('data penyimpanan cache') && (
-                  <SettingsRow
-                    icon={HardDrive}
-                    iconTone="bg-white/10 text-[var(--text-secondary)]"
-                    title="Penyimpanan Lokal"
-                    subtitle={`${playlists.length} playlist tersimpan di perangkat`}
-                    value={`${tracks.length} lagu`}
-                    onClick={() =>
-                      onToast(`${tracks.length} lagu & ${offlineList.length} file offline tersimpan`)
-                    }
-                  />
-                )}
-              </div>
-            </div>
-          )}
+                  {/* Group 4: Keamanan & Lainnya */}
+                  {hasMoreRows && (
+                    <div className="space-y-2.5">
+                      <SectionHeading title="Keamanan & Lainnya" note="Privasi PIN, asisten AI & bahasa" />
+                      <div className="auv-card rounded-[24px] overflow-hidden divide-y divide-[var(--border-subtle)]">
+                        {show('keamanan pin kunci privasi password lock') && (
+                          <SettingsRow
+                            icon={ShieldCheck}
+                            iconTone="bg-emerald-500/12 border-emerald-500/20 text-emerald-600 dark:text-[#34d399]"
+                            title="Keamanan & Privasi"
+                            subtitle={
+                              settings.pinHash ? 'Kunci PIN 4 digit aktif' : 'Atur PIN kunci aplikasi'
+                            }
+                            value={settings.pinHash ? 'Terkunci' : 'Off'}
+                            onClick={() => onOpenSub('security')}
+                          />
+                        )}
+                        {show('zynova ai asisten chat tanya') && (
+                          <SettingsRow
+                            icon={Bot}
+                            iconTone="bg-sky-500/12 border-sky-500/20 text-sky-600 dark:text-[#38bdf8]"
+                            title="Zynova AI"
+                            subtitle="Tanya fitur, setelan suara & rekomendasi"
+                            onClick={onOpenAi}
+                          />
+                        )}
+                        {show('umum bahasa info') && (
+                          <SettingsRow
+                            icon={Globe}
+                            iconTone="bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                            title="Umum"
+                            subtitle="Notifikasi & bahasa aplikasi"
+                            value="Indonesia"
+                            onClick={() => onToast('Bahasa: Indonesia · Notifikasi aktif')}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
 
-          {/* Group 4: Keamanan & Lainnya */}
-          {hasMoreRows && (
-            <div className="space-y-2">
-              <div className="px-1 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
-                Keamanan &amp; Lainnya
-              </div>
-              <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-white/[0.06]">
-                {show('keamanan pin kunci privasi password lock') && (
-                  <SettingsRow
-                    icon={ShieldCheck}
-                    iconTone="bg-[#10b981]/15 text-[#34d399]"
-                    title="Keamanan & Privasi"
-                    subtitle={
-                      settings.pinHash ? 'Kunci PIN 4 digit aktif' : 'Atur PIN kunci aplikasi'
-                    }
-                    value={settings.pinHash ? 'Terkunci' : 'Off'}
-                    onClick={() => onOpenSub('security')}
-                  />
-                )}
-                {show('zynova ai asisten chat tanya') && (
-                  <SettingsRow
-                    icon={Bot}
-                    iconTone="bg-[#38bdf8]/15 text-[#38bdf8]"
-                    title="Zynova AI"
-                    subtitle="Tanya fitur, setelan suara & rekomendasi"
-                    onClick={onOpenAi}
-                  />
-                )}
-                {show('umum bahasa info') && (
-                  <SettingsRow
-                    icon={Globe}
-                    iconTone="bg-white/10 text-[var(--text-secondary)]"
-                    title="Umum"
-                    subtitle="Notifikasi & bahasa aplikasi"
-                    value="Indonesia"
-                    onClick={() => onToast('Bahasa: Indonesia · Notifikasi aktif')}
-                  />
-                )}
-              </div>
+                  {/* Danger Action */}
+                  {hasDangerRow && (
+                    <div className="pt-1">
+                      <div className="rounded-[24px] overflow-hidden border border-red-500/20 bg-red-500/[0.045]">
+                        <SettingsRow
+                          icon={Trash2}
+                          iconTone="bg-red-500/12 border-red-500/20 text-red-500 dark:text-red-400"
+                          title="Hapus Semua Lagu & Playlist"
+                          subtitle="Kosongkan seluruh pustaka lokal"
+                          onClick={onClearAllPrompt}
+                          danger
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-          )}
-
-          {/* Danger Action */}
-          {show('hapus semua reset data') && (
-            <div className="rounded-[22px] overflow-hidden border border-red-500/20 bg-red-500/[0.06]">
-              <SettingsRow
-                icon={Trash2}
-                iconTone="bg-red-500/15 text-red-400"
-                title="Hapus Semua Lagu & Playlist"
-                subtitle="Kosongkan seluruh pustaka lokal"
-                onClick={onClearAllPrompt}
-                danger
-              />
-            </div>
-          )}
+          </div>
         </div>
       </section>
     );
@@ -913,9 +1087,10 @@ export function SettingsPages({
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 20% 0%, #1ed760, transparent 60%), radial-gradient(circle at 80% 10%, #0ea5e9, transparent 55%)" />
         <Header title="Pemutaran" subtitle="Kualitas suara, kecepatan & sleep timer" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
           <div>
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)] mb-2">
+            <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
               Kualitas Audio
             </div>
             <div className="grid grid-cols-4 gap-2 mb-2">
@@ -1003,7 +1178,7 @@ export function SettingsPages({
                 key={item.key}
                 type="button"
                 onClick={() => onUpdateSettings({ [item.key]: cycleVal(settings[item.key], item.opts) })}
-                className="tap-press w-full flex items-center justify-between px-4 py-3.5 text-left cursor-pointer hover:bg-white/[0.03]"
+                className="tap-press w-full flex items-center justify-between px-4 py-3.5 text-left cursor-pointer hover:bg-[var(--bg-elevated)]/55 transition-colors"
               >
                 <span className="text-sm font-semibold text-[var(--text-primary)]">{item.label}</span>
                 <span className="text-xs font-semibold text-[#1ed760]">{settings[item.key]}</span>
@@ -1098,7 +1273,7 @@ export function SettingsPages({
             </div>
           </div>
 
-          <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
+          <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)]">
             Jam Tidur &amp; Berhenti
           </div>
           <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
@@ -1271,6 +1446,7 @@ export function SettingsPages({
               Bebaskan baterai
             </button>
           </div>
+          </div>
         </div>
       </section>
     );
@@ -1282,7 +1458,8 @@ export function SettingsPages({
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 25% 0%, #8b5cf6, transparent 60%), radial-gradient(circle at 80% 10%, #ec4899, transparent 58%)" />
         <Header title="Lirik" subtitle="Gaya tampilan & sinkronisasi .LRC" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
           <div
             className="relative overflow-hidden rounded-[24px] p-5 bg-gradient-to-br from-[#1f1b38] via-[#121524] to-[#0b0d13] border border-white/15 text-white space-y-2.5 shadow-[0_20px_44px_rgba(0,0,0,0.45)]"
             style={{ textAlign: settings.lyrAlign }}
@@ -1316,7 +1493,7 @@ export function SettingsPages({
           </div>
 
           <div>
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)] mb-2">
+            <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
               Gaya Lirik
             </div>
             <div className="grid grid-cols-2 gap-2.5">
@@ -1338,7 +1515,7 @@ export function SettingsPages({
           </div>
 
           <div>
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)] mb-2">
+            <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
               Susunan Baris
             </div>
             <div className="grid grid-cols-3 gap-2">
@@ -1436,6 +1613,7 @@ export function SettingsPages({
               <span className="text-xs text-[var(--text-secondary)]">{settings.lyrOtherLang}</span>
             </button>
           </div>
+          </div>
         </div>
       </section>
     );
@@ -1447,7 +1625,8 @@ export function SettingsPages({
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 20% 0%, #ec4899, transparent 60%), radial-gradient(circle at 80% 10%, #8b5cf6, transparent 58%)" />
         <Header title="Tampilan" subtitle="Tema, aksen warna & gaya kaca" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
           {/* Miniature Theme Preview Cards */}
           <div className="grid grid-cols-2 gap-3">
             <button
@@ -1498,8 +1677,8 @@ export function SettingsPages({
           </div>
 
           {/* Color Accent Swatches */}
-          <div className="auv-card rounded-[22px] p-4 space-y-2.5">
-            <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+          <div className="auv-card rounded-[24px] p-4 space-y-3">
+            <div className="text-[13px] font-bold tracking-tight text-[var(--text-primary)]">
               Aksen Warna
             </div>
             <div className="grid grid-cols-4 gap-2">
@@ -1510,10 +1689,10 @@ export function SettingsPages({
                     key={opt.id}
                     type="button"
                     onClick={() => onUpdateSettings({ appAccent: opt.id })}
-                    className={`tap-press flex flex-col items-center gap-1.5 py-2.5 px-1 rounded-2xl border cursor-pointer ${
+                    className={`tap-press flex flex-col items-center gap-1.5 py-2.5 px-1 rounded-2xl border cursor-pointer transition-colors ${
                       active
-                        ? 'border-[var(--text-primary)] bg-white/[0.08]'
-                        : 'border-[var(--border-subtle)] bg-transparent'
+                        ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)]/75'
+                        : 'border-[var(--border-subtle)] bg-transparent hover:bg-[var(--bg-elevated)]/35'
                     }`}
                   >
                     <span
@@ -1522,7 +1701,7 @@ export function SettingsPages({
                     >
                       {active && <Check className="w-3.5 h-3.5 text-[#051b0c]" />}
                     </span>
-                    <span className="text-[10px] font-semibold text-[var(--text-primary)] text-center leading-tight">
+                    <span className="text-[10.5px] font-semibold text-[var(--text-primary)] text-center leading-tight">
                       {opt.label.split(' ')[0]}
                     </span>
                   </button>
@@ -1532,12 +1711,12 @@ export function SettingsPages({
           </div>
 
           {/* Atmosfer Ruang (Ambient Backdrop Theme - Aesthetic Feature #6) */}
-          <div className="auv-card rounded-[22px] p-4 space-y-2.5">
+          <div className="auv-card rounded-[24px] p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <div className="text-[13px] font-bold tracking-tight text-[var(--text-primary)]">
                 Atmosfer Ruang
               </div>
-              <span className="text-[11px] font-semibold text-[#1ed760] capitalize">
+              <span className="text-[11.5px] font-semibold text-[#1ed760] capitalize">
                 {settings.atmosphere || 'obsidian'}
               </span>
             </div>
@@ -1627,7 +1806,7 @@ export function SettingsPages({
                 key={key}
                 type="button"
                 onClick={() => onUpdateSettings({ [key]: cycleVal(settings[key], [...opts]) })}
-                className="tap-press w-full flex items-center justify-between px-4 py-3.5 cursor-pointer hover:bg-white/[0.03]"
+                className="tap-press w-full flex items-center justify-between px-4 py-3.5 cursor-pointer hover:bg-[var(--bg-elevated)]/55 transition-colors"
               >
                 <span className="text-sm font-semibold text-[var(--text-primary)]">{label}</span>
                 <span className="text-xs font-semibold text-[#1ed760]">{settings[key]}</span>
@@ -1643,7 +1822,7 @@ export function SettingsPages({
             </div>
           </div>
 
-          <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
+          <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)]">
             Gerak &amp; Musiman
           </div>
           <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
@@ -1688,6 +1867,7 @@ export function SettingsPages({
               </span>
             </button>
           </div>
+          </div>
         </div>
       </section>
     );
@@ -1700,7 +1880,8 @@ export function SettingsPages({
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 50% 0%, #06b6d4, transparent 58%), radial-gradient(circle at 80% 10%, #ff6b35, transparent 52%)" />
         <Header title="Dynamic Island" subtitle="Hanya tampil di luar APK saat memutar lagu" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
           <div className="rounded-[26px] border border-white/15 bg-gradient-to-b from-[#1e1e26] to-[#0d0d11] px-4 py-6 flex flex-col items-center gap-3 shadow-[0_20px_48px_rgba(0,0,0,0.45)]">
             <div
               className={`flex items-center gap-2.5 px-3 py-2 rounded-full border shadow-xl min-w-[235px] max-w-[295px] transition-all ${activeStyle.cls}`}
@@ -1820,7 +2001,7 @@ export function SettingsPages({
           </div>
 
           <div>
-            <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)] mb-2">
+            <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)] mb-2.5">
               Gaya Kapsul
             </div>
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
@@ -1886,6 +2067,7 @@ export function SettingsPages({
               Tambah widget
             </button>
           </div>
+          </div>
         </div>
       </section>
     );
@@ -1941,36 +2123,38 @@ export function SettingsPages({
 
     return (
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
-        <BackdropAura tint="radial-gradient(circle at 25% 0%, #f97316, transparent 58%), radial-gradient(circle at 80% 10%, #dc2626, transparent 55%)" />
+        <BackdropAura tint="radial-gradient(circle at 25% 0%, #f97316, transparent 58%), radial-gradient(circle at 80% 10%, #fb923c, transparent 55%)" />
         <Header title="Performa" subtitle="Efek visual, kaca buram & kelancaran FPS" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-40 space-y-4">
-          <div className="rounded-[24px] p-4 bg-gradient-to-br from-[#ea580c] via-[#dc2626] to-[#7f1d1d] text-white shadow-[0_18px_40px_rgba(220,38,38,0.3)] border border-white/15">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold tracking-wider uppercase text-orange-100">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
+          <div className="relative overflow-hidden rounded-[26px] p-5 bg-gradient-to-br from-[#1b1312] via-[#121216] to-[#111318] text-white shadow-[0_20px_44px_rgba(0,0,0,0.38)] border border-white/12">
+            <div className="pointer-events-none absolute -top-12 -right-10 w-40 h-40 rounded-full bg-orange-500/25 blur-3xl" />
+            <div className="relative flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-orange-200/85">
                 Mode performa · {settings.perfMode}
               </span>
-              <span className="text-xs font-extrabold tabular-nums">{perfCount}/9 efek</span>
+              <span className="text-xs font-extrabold text-orange-300 tabular-nums">{perfCount}/9 efek</span>
             </div>
-            <div className="text-[21px] font-extrabold mt-1">
+            <div className="relative text-[21px] font-extrabold tracking-tight mt-1">
               {perfCount === 9
                 ? 'Semua efek aktif'
                 : perfCount >= 5
                 ? 'Efek seimbang aktif'
                 : 'Mode hemat daya'}
             </div>
-            <div className="grid grid-cols-9 gap-1.5 h-[56px] items-end my-3">
+            <div className="relative grid grid-cols-9 gap-2 h-[58px] items-end my-3.5">
               {perfChecks.map((on, i) => (
-                <div key={i} className="flex flex-col items-center gap-1 justify-end h-full">
+                <div key={i} className="flex flex-col items-center gap-1.5 justify-end h-full">
                   <div
                     className={`w-full rounded-md transition-all ${
-                      on ? 'h-9 bg-white/95' : 'h-3 bg-white/30'
+                      on ? 'h-9 bg-gradient-to-t from-orange-500 to-amber-300 shadow-[0_0_12px_rgba(251,146,60,0.45)]' : 'h-3 bg-white/18'
                     }`}
                   />
-                  <span className="text-[9px] tabular-nums opacity-85">{i + 1}</span>
+                  <span className="text-[9.5px] tabular-nums text-white/60">{i + 1}</span>
                 </div>
               ))}
             </div>
-            <p className="text-xs text-orange-100 tabular-nums">{perfCount} dari 9 efek visual aktif</p>
+            <p className="relative text-xs text-white/65 tabular-nums">{perfCount} dari 9 efek visual aktif</p>
           </div>
 
           <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
@@ -2001,7 +2185,7 @@ export function SettingsPages({
             </button>
           </div>
 
-          <div className="px-1 text-[10.5px] font-bold tracking-[0.1em] uppercase text-[var(--text-secondary)]">
+          <div className="px-1 text-[13px] font-bold tracking-tight text-[var(--text-primary)]">
             Rincian (9 efek)
           </div>
           <div className="auv-card rounded-[22px] overflow-hidden divide-y divide-[var(--border-subtle)]">
@@ -2056,6 +2240,7 @@ export function SettingsPages({
               </span>
             </button>
           </div>
+          </div>
         </div>
       </section>
     );
@@ -2068,7 +2253,8 @@ export function SettingsPages({
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 25% 0%, #10b981, transparent 58%), radial-gradient(circle at 80% 10%, #0ea5e9, transparent 56%)" />
         <Header title="Keamanan & Privasi" subtitle="Kunci PIN lokal & identitas profil" />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-40 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
           <div className="relative overflow-hidden rounded-[24px] p-5 border border-white/15 bg-gradient-to-br from-[#0e2a20] via-[#0e1419] to-[#0b1526] text-white shadow-[0_18px_40px_rgba(0,0,0,0.4)]">
             <div className="pointer-events-none absolute -top-10 -right-8 w-36 h-36 rounded-full bg-[#1ed760]/25 blur-3xl" />
             <div className="relative flex items-center gap-3.5">
@@ -2167,6 +2353,7 @@ export function SettingsPages({
               Matikan Kunci PIN
             </button>
           )}
+          </div>
         </div>
       </section>
     );
@@ -2185,13 +2372,14 @@ export function SettingsPages({
               type="button"
               onClick={onOpenSuaraSheet}
               aria-label="Setelan Suara"
-              className="tap-press w-10 h-10 rounded-full auv-card text-[#1ed760] flex items-center justify-center shrink-0 cursor-pointer"
+              className="tap-press w-11 h-11 rounded-full auv-card text-[#1ed760] flex items-center justify-center shrink-0 cursor-pointer"
             >
               <SlidersHorizontal className="w-[18px] h-[18px]" />
             </button>
           }
         />
-        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-40 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
+          <div className="w-full max-w-3xl mx-auto space-y-5">
           {/* Hero Summary Card */}
           <div className="relative overflow-hidden rounded-[24px] p-4 border border-white/15 bg-gradient-to-br from-[#0e2a1f] via-[#101418] to-[#0d1926] text-white shadow-[0_18px_40px_rgba(0,0,0,0.4)]">
             <div className="flex items-center justify-between gap-3">
@@ -2330,6 +2518,7 @@ export function SettingsPages({
               })}
             </div>
           )}
+          </div>
         </div>
       </section>
     );
@@ -2349,8 +2538,7 @@ export function SettingsPages({
     const savedIds = new Set(tracks.map((t) => t.id));
     const hasCustomSound =
       settings.soundStyle !== 'asli' ||
-      (settings.volumeBoost ?? 100) >= 175 ||
-      settings.karaokeMode;
+      (settings.volumeBoost ?? 100) >= 175;
 
     return (
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
@@ -2404,7 +2592,7 @@ export function SettingsPages({
             type="button"
             onClick={onOpenSuaraSheet}
             aria-label="Setelan Suara"
-            title="Setelan Suara, Power Amp, Karaoke, Equalizer"
+            title="Setelan Suara, Power Amp, Equalizer"
             className={`tap-press w-10 h-10 rounded-full auv-card flex items-center justify-center shrink-0 cursor-pointer ${
               hasCustomSound ? 'text-[#1ed760] border-[#1ed760]/45' : 'text-[var(--text-primary)]'
             }`}
@@ -2472,7 +2660,6 @@ export function SettingsPages({
                   </div>
                   <div className="text-[10.5px] text-[var(--text-secondary)] truncate tabular-nums">
                     Gaya {SOUND_STYLES.find((s) => s.id === settings.soundStyle)?.label || 'Asli'} · Power {settings.volumeBoost ?? 100}%
-                    {settings.karaokeMode ? ' · Karaoke' : ''}
                   </div>
                 </div>
               </button>
@@ -2526,7 +2713,7 @@ export function SettingsPages({
                   })}
                 </div>
 
-                {/* Power Amp Slider + Karaoke toggle */}
+                {/* Power Amp Slider */}
                 <div className="flex items-center gap-2.5">
                   <Volume2 className="w-4 h-4 text-[#1ed760] shrink-0" />
                   <input
@@ -2542,22 +2729,6 @@ export function SettingsPages({
                   <span className="text-[11px] font-bold text-[#1ed760] tabular-nums w-10 text-right shrink-0">
                     {settings.volumeBoost ?? 100}%
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !settings.karaokeMode;
-                      onUpdateSettings({ karaokeMode: next });
-                      onToast(next ? 'Mode Karaoke aktif' : 'Mode Karaoke mati');
-                    }}
-                    aria-label="Mode Karaoke"
-                    className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border ${
-                      settings.karaokeMode
-                        ? 'bg-[#1ed760]/20 border-[#1ed760] text-[#1ed760]'
-                        : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <MicOff className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               </div>
             )}
@@ -2771,388 +2942,240 @@ export function SettingsPages({
             </div>
           )}
 
-          {/* YouTube Music Search Results */}
-          {q && (searchSource === 'all' || searchSource === 'youtube') && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between px-0.5">
-                <h3 className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)] flex items-center gap-1.5">
-                  <Video className="w-3.5 h-3.5 text-red-400" />
-                  <span>YouTube Music · Video Klip {ytResults.length > 0 ? `(${ytResults.length})` : ''}</span>
-                </h3>
-                {ytError && !ytLoading && (
-                  <button
-                    type="button"
-                    onClick={() => runOnlineSearch(globalSearch, 'youtube')}
-                    className="text-[11px] font-bold text-red-400 cursor-pointer"
-                  >
-                    Coba lagi
-                  </button>
-                )}
-              </div>
+        {q && (() => {
+          const allSearchTracks = [...ytResults, ...onlineResults, ...matchedTracks, ...sfResults];
+          const seenKeys = new Set<string>();
+          const uniqueTracks: Track[] = [];
+          allSearchTracks.forEach((t) => {
+            const key = `${t.title.toLowerCase().trim()}::${t.artist.toLowerCase().trim()}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              uniqueTracks.push(t);
+            }
+          });
 
-              {ytLoading && (
-                <div className="auv-card rounded-[20px] p-4 flex items-center justify-center gap-2.5 text-xs font-semibold text-[var(--text-secondary)]">
-                  <Loader2 className="w-4 h-4 text-red-400 animate-spin" />
-                  <span>Mencari di YouTube Music &ldquo;{globalSearch}&rdquo;...</span>
-                </div>
-              )}
+          const topMatch = uniqueTracks[0] || null;
+          const artistsList = Array.from(
+            new Set(uniqueTracks.map((t) => t.artist.trim()).filter(Boolean))
+          ).slice(0, 8);
+          const playlistList = matchedPlaylists;
 
-              {!ytLoading && ytError && (
-                <div className="auv-card rounded-[20px] p-4 text-xs text-[var(--text-secondary)] text-center">
-                  {ytError}
-                </div>
-              )}
-
-              {!ytLoading && ytResults.length > 0 && (
-                <div className="divide-y divide-white/[0.06]">
-                  {ytResults.map((tr) => {
-                    const isActive = state.currentTrackId === tr.id;
-                    const isSaved = savedIds.has(tr.id);
-                    const isOffline = offlineIds.has(tr.id);
-                    const isDownloading = downloadingSet.has(tr.id);
-                    return (
-                      <div
-                        key={tr.id}
-                        className={`flex items-center gap-3 py-2.5 px-1.5 rounded-[14px] transition-colors ${
-                          isActive ? 'bg-red-500/10' : 'hover:bg-white/[0.03]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onPlayShelfTrack
-                              ? onPlayShelfTrack(tr, ytResults, 'YouTube Music')
-                              : onPlayOnlineTrack(tr, false)
-                          }
-                          className="tap-press relative w-[76px] aspect-video rounded-[10px] overflow-hidden shrink-0 bg-[#14171d] cursor-pointer"
-                        >
-                          {tr.cover ? (
-                            <img
-                              src={tr.cover}
-                              alt={tr.title}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-red-400">
-                              <Video className="w-4 h-4" />
-                            </div>
-                          )}
-                          <div
-                            className={`absolute inset-0 flex items-center justify-center transition-opacity ${
-                              isActive ? 'bg-black/45 opacity-100' : 'bg-black/20 hover:bg-black/40'
-                            }`}
-                          >
-                            {isActive && isPlaying ? (
-                              <Pause className="w-4 h-4 text-white fill-current drop-shadow" />
-                            ) : (
-                              <Play className="w-4 h-4 text-white fill-current ml-0.5 drop-shadow" />
-                            )}
+          return (
+            <div className="space-y-6">
+              {/* 1. Lagu Paling Cocok */}
+              {topMatch && (
+                <div className="space-y-2.5">
+                  <h3 className="text-[12px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)] px-0.5">
+                    Lagu Paling Cocok
+                  </h3>
+                  <div className="auv-card rounded-[24px] p-4 relative overflow-hidden group cursor-pointer border border-[#1ed760]/35 shadow-xl bg-gradient-to-br from-[#1ed760]/18 via-[var(--bg-card)] to-zinc-950">
+                    <div className="flex items-center gap-4">
+                      <div className="relative w-20 h-20 rounded-2xl overflow-hidden shrink-0 shadow-lg bg-[var(--bg-elevated)]">
+                        {topMatch.cover ? (
+                          <img src={topMatch.cover} alt={topMatch.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[#1ed760]">
+                            <Music2 className="w-8 h-8" />
                           </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onPlayShelfTrack
-                              ? onPlayShelfTrack(tr, ytResults, 'YouTube Music')
-                              : onPlayOnlineTrack(tr, false)
-                          }
-                          className="flex-1 min-w-0 text-left cursor-pointer"
-                        >
-                          <div
-                            className={`text-[13.5px] font-bold truncate leading-snug ${
-                              isActive ? 'text-red-400' : 'text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {tr.title}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
-                            {tr.artist} · YouTube Music · <span className="tabular-nums">{formatTime(tr.duration)}</span>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isDownloading}
-                          onClick={() => onDownloadOffline(tr)}
-                          aria-label={isOffline ? 'Tersimpan offline' : `Unduh offline ${tr.title}`}
-                          title={isOffline ? 'Siap diputar offline' : 'Unduh audio offline'}
-                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border disabled:opacity-60 ${
-                            isOffline
-                              ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/40'
-                              : 'bg-white/[0.04] text-[var(--text-secondary)] border-white/[0.08] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {isDownloading ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
-                          ) : isOffline ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Download className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isSaved}
-                          onClick={() => onSaveOnlineTrack(tr)}
-                          aria-label={isSaved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
-                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border ${
-                            isSaved
-                              ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
-                              : 'bg-white/[0.04] text-[var(--text-secondary)] border-white/[0.08] hover:text-[#1ed760]'
-                          }`}
-                        >
-                          {isSaved ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                        </button>
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Online Audio Search Results */}
-          {q && (searchSource === 'all' || searchSource === 'audio') && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between px-0.5">
-                <h3 className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
-                  Hasil Lagu Online {onlineResults.length > 0 ? `(${onlineResults.length})` : ''}
-                </h3>
-                {onlineError && !onlineLoading && (
-                  <button
-                    type="button"
-                    onClick={() => runOnlineSearch(globalSearch, 'audio')}
-                    className="text-[11px] font-bold text-[#1ed760] cursor-pointer"
-                  >
-                    Coba lagi
-                  </button>
-                )}
-              </div>
-
-              {onlineLoading && (
-                <div className="auv-card rounded-[22px] p-5 flex items-center justify-center gap-2.5 text-xs font-semibold text-[var(--text-secondary)]">
-                  <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin" />
-                  <span>Mencari lagu &ldquo;{globalSearch}&rdquo;...</span>
-                </div>
-              )}
-
-              {!onlineLoading && onlineError && (
-                <div className="auv-card rounded-[22px] p-4 text-xs text-[var(--text-secondary)] text-center">
-                  {onlineError}
-                </div>
-              )}
-
-              {!onlineLoading && onlineResults.length > 0 && (
-                <div className="auv-card rounded-[22px] p-1.5 space-y-0.5">
-                  {onlineResults.map((tr) => {
-                    const isActive = state.currentTrackId === tr.id;
-                    const isSaved = savedIds.has(tr.id);
-                    const isOffline = offlineIds.has(tr.id);
-                    const isDownloading = downloadingSet.has(tr.id);
-                    return (
-                      <div
-                        key={tr.id}
-                        className={`flex items-center gap-2 p-2 rounded-[16px] transition-colors ${
-                          isActive ? 'bg-[#1ed760]/12' : 'hover:bg-white/[0.04]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onPlayOnlineTrack(tr, false)}
-                          className="tap-press relative w-12 h-12 rounded-[12px] overflow-hidden shrink-0 bg-[var(--bg-elevated)] border border-white/10 cursor-pointer"
-                        >
-                          {tr.cover ? (
-                            <img
-                              src={tr.cover}
-                              alt={tr.title}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-[#1ed760]">
-                              <Music2 className="w-5 h-5" />
-                            </div>
-                          )}
-                          <div
-                            className={`absolute inset-0 flex items-center justify-center ${
-                              isActive ? 'bg-black/45' : 'bg-black/25'
-                            }`}
-                          >
-                            {isActive && isPlaying ? (
-                              <Pause className="w-4 h-4 text-[#1ed760] fill-current" />
-                            ) : (
-                              <Play className="w-4 h-4 text-white fill-current ml-0.5" />
-                            )}
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onPlayOnlineTrack(tr, false)}
-                          className="flex-1 min-w-0 text-left cursor-pointer"
-                        >
-                          <div
-                            className={`text-[13.5px] font-bold truncate ${
-                              isActive ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {tr.title}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
-                            {tr.artist} · {tr.mood} · <span className="tabular-nums">{formatTime(tr.duration)}</span>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isDownloading}
-                          onClick={() => onDownloadOffline(tr)}
-                          aria-label={isOffline ? 'Tersimpan offline' : `Unduh offline ${tr.title}`}
-                          title={isOffline ? 'Siap diputar offline' : 'Unduh untuk offline'}
-                          className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border disabled:opacity-60 ${
-                            isOffline
-                              ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/40'
-                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
-                          }`}
-                        >
-                          {isDownloading ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
-                          ) : isOffline ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Download className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isSaved}
-                          onClick={() => onSaveOnlineTrack(tr)}
-                          aria-label={isSaved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
-                          className={`tap-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold shrink-0 cursor-pointer border ${
-                            isSaved
-                              ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
-                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[#1ed760]'
-                          }`}
-                        >
-                          {isSaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                          <span>{isSaved ? 'Ada' : 'Simpan'}</span>
-                        </button>
+                      <div className="min-w-0 flex-1">
+                        <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[10px] font-extrabold mb-1">
+                          Paling Cocok
+                        </span>
+                        <div className="text-base font-extrabold text-[var(--text-primary)] truncate leading-snug">
+                          {topMatch.title}
+                        </div>
+                        <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                          {topMatch.artist} · <span className="tabular-nums">{formatTime(topMatch.duration)}</span>
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Local Library Matches */}
-          {matchedTracks.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between px-0.5">
-                <div className="text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
-                  Pustaka Kamu ({matchedTracks.length})
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onPlayTrack(matchedTracks[0].id, 'Pencarian')}
-                  className="tap-press inline-flex items-center gap-1 text-[11.5px] font-bold text-[#1ed760] cursor-pointer"
-                >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>Putar</span>
-                </button>
-              </div>
-              <div className="auv-card rounded-[22px] p-1.5 space-y-0.5">
-                {matchedTracks.map((t) => {
-                  const isOffline = offlineIds.has(t.id);
-                  const isDownloading = downloadingSet.has(t.id);
-                  return (
-                    <div
-                      key={t.id}
-                      className="flex items-center gap-2.5 p-2 rounded-[16px] hover:bg-white/[0.04]"
-                    >
                       <button
                         type="button"
-                        onClick={() => onPlayTrack(t.id, 'Pencarian')}
-                        className="tap-press flex-1 flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                        onClick={() => {
+                          if (onPlayOnlineTrack && topMatch.audioUrl) {
+                            onPlayOnlineTrack(topMatch, false);
+                          } else {
+                            onPlayTrack(topMatch.id, 'Pencarian');
+                          }
+                        }}
+                        aria-label={`Putar ${topMatch.title}`}
+                        className="tap-press w-12 h-12 rounded-full bg-[#1ed760] text-[#051b0c] flex items-center justify-center shrink-0 shadow-lg cursor-pointer hover:scale-105 transition-transform"
                       >
-                        <img
-                          src={t.cover}
-                          alt={t.title}
-                          referrerPolicy="no-referrer"
-                          className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/10"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                            {t.title}
+                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 2. Lagu */}
+              {uniqueTracks.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-[12px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)] px-0.5">
+                    Lagu ({uniqueTracks.length})
+                  </h3>
+                  <div className="auv-card rounded-[22px] p-1.5 space-y-0.5">
+                    {uniqueTracks.map((tr) => {
+                      const isActive = state.currentTrackId === tr.id;
+                      const isSaved = savedIds.has(tr.id);
+                      const isOffline = offlineIds.has(tr.id);
+                      const isDownloading = downloadingSet.has(tr.id);
+                      return (
+                        <div
+                          key={tr.id}
+                          className={`flex items-center gap-2.5 p-2 rounded-[16px] transition-colors ${
+                            isActive ? 'bg-[#1ed760]/12' : 'hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onPlayOnlineTrack && tr.audioUrl) {
+                                onPlayOnlineTrack(tr, false);
+                              } else {
+                                onPlayTrack(tr.id, 'Pencarian');
+                              }
+                            }}
+                            className="tap-press relative w-12 h-12 rounded-[12px] overflow-hidden shrink-0 bg-[var(--bg-elevated)] border border-white/10 cursor-pointer"
+                          >
+                            {tr.cover ? (
+                              <img src={tr.cover} alt={tr.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#1ed760]">
+                                <Music2 className="w-5 h-5" />
+                              </div>
+                            )}
+                            <div className={`absolute inset-0 flex items-center justify-center ${isActive ? 'bg-black/45' : 'bg-black/25'}`}>
+                              {isActive && isPlaying ? (
+                                <Pause className="w-4 h-4 text-[#1ed760] fill-current" />
+                              ) : (
+                                <Play className="w-4 h-4 text-white fill-current ml-0.5" />
+                              )}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onPlayOnlineTrack && tr.audioUrl) {
+                                onPlayOnlineTrack(tr, false);
+                              } else {
+                                onPlayTrack(tr.id, 'Pencarian');
+                              }
+                            }}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className={`text-[13.5px] font-bold truncate ${isActive ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'}`}>
+                              {tr.title}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                              {tr.artist} · {tr.mood || 'Online'} · <span className="tabular-nums">{formatTime(tr.duration)}</span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDownloading}
+                            onClick={() => onDownloadOffline(tr)}
+                            aria-label={`Unduh ${tr.title}`}
+                            className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border disabled:opacity-60 ${
+                              isOffline
+                                ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/40'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                            }`}
+                          >
+                            {isDownloading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
+                            ) : isOffline ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSaved}
+                            onClick={() => onSaveOnlineTrack(tr)}
+                            aria-label={`Simpan ${tr.title}`}
+                            className={`tap-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold shrink-0 cursor-pointer border ${
+                              isSaved
+                                ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[#1ed760]'
+                            }`}
+                          >
+                            {isSaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                            <span>{isSaved ? 'Ada' : 'Simpan'}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Artis */}
+              {artistsList.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-[12px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)] px-0.5">
+                    Artis ({artistsList.length})
+                  </h3>
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {artistsList.map((artist) => (
+                      <button
+                        key={artist}
+                        type="button"
+                        onClick={() => {
+                          setGlobalSearch(artist);
+                          runOnlineSearch(artist);
+                        }}
+                        className="tap-press inline-flex items-center gap-2 px-4 py-2.5 rounded-full auv-card text-xs font-bold text-[var(--text-primary)] border border-white/10 shrink-0 cursor-pointer hover:border-[#1ed760]"
+                      >
+                        <div className="w-6 h-6 rounded-full bg-[#1ed760]/20 text-[#1ed760] flex items-center justify-center font-extrabold text-[11px]">
+                          {artist.charAt(0).toUpperCase()}
+                        </div>
+                        <span>{artist}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Playlist */}
+              {playlistList.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-[12px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)] px-0.5">
+                    Playlist ({playlistList.length})
+                  </h3>
+                  <div className="space-y-2">
+                    {playlistList.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => onOpenPlaylist(p.id)}
+                        className="tap-press w-full flex items-center gap-3 p-2.5 rounded-[20px] auv-card text-left cursor-pointer"
+                      >
+                        {p.cover ? (
+                          <img src={p.cover} alt={p.name} referrerPolicy="no-referrer" className="w-12 h-12 rounded-xl object-cover shrink-0" />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#1ed760]/20 text-[#1ed760] flex items-center justify-center shrink-0">
+                            <ListMusic className="w-6 h-6" />
                           </div>
-                          <div className="text-xs text-[var(--text-secondary)] truncate">
-                            {t.artist} · {t.mood} · <span className="tabular-nums">{formatTime(t.duration)}</span>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                            {p.name}
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] tabular-nums">
+                            {p.spotifyEmbedUrl ? `Spotify ${p.spotifyType || 'playlist'}` : `${p.countDisplay ?? p.trackIds.length} lagu`}
                           </div>
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        disabled={isDownloading}
-                        onClick={() => onDownloadOffline(t)}
-                        aria-label={isOffline ? 'Tersimpan offline' : `Unduh offline ${t.title}`}
-                        className={`tap-press w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border disabled:opacity-60 ${
-                          isOffline
-                            ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/40'
-                            : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
-                        }`}
-                      >
-                        {isDownloading ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
-                        ) : isOffline ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-
-          {/* Matching Playlists */}
-          {matchedPlaylists.length > 0 && (
-            <div className="space-y-2">
-              <div className="px-0.5 text-[11px] font-bold tracking-[0.08em] uppercase text-[var(--text-secondary)]">
-                Playlist ({matchedPlaylists.length})
-              </div>
-              <div className="space-y-2">
-                {matchedPlaylists.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => onOpenPlaylist(p.id)}
-                    className="tap-press w-full flex items-center gap-3 p-2.5 rounded-[20px] auv-card text-left cursor-pointer"
-                  >
-                    {p.cover ? (
-                      <img
-                        src={p.cover}
-                        alt={p.name}
-                        referrerPolicy="no-referrer"
-                        className="w-12 h-12 rounded-xl object-cover shrink-0"
-                      />
-                    ) : (
-                      <CoverCollage trackIds={p.trackIds} tracks={tracks} className="w-12 h-12 rounded-xl" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                        {p.name}
-                      </div>
-                      <div className="text-xs text-[var(--text-secondary)] tabular-nums">
-                        {p.spotifyEmbedUrl
-                          ? `Spotify ${p.spotifyType || 'playlist'}`
-                          : `${p.isFav ? state.likes.length : p.countDisplay ?? p.trackIds.length} lagu`}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          );
+        })()}
         </div>
       </section>
     );
@@ -3202,6 +3225,14 @@ export function SettingsPages({
     }
   }
 
+  const savedPlaylist = playlists.find((p) => p.id === selectedPlaylistId);
+  const activePreview =
+    !savedPlaylist && previewPlaylist && previewPlaylist.id === selectedPlaylistId
+      ? previewPlaylist
+      : undefined;
+  const isSavedPlaylist = Boolean(savedPlaylist);
+  const isCommunityPreview = Boolean(activePreview);
+
   const pl: Playlist | undefined = smartMeta
     ? {
         id: selectedPlaylistId!,
@@ -3210,7 +3241,7 @@ export function SettingsPages({
         pinned: false,
         trackIds: smartMeta.tracks.map((t) => t.id),
       }
-    : playlists.find((p) => p.id === selectedPlaylistId) || playlists[0];
+    : savedPlaylist || activePreview || playlists[0];
 
   const plTracks = smartMeta
     ? smartMeta.tracks
@@ -3266,7 +3297,7 @@ export function SettingsPages({
               >
                 <SlidersHorizontal className="w-[18px] h-[18px]" />
               </button>
-              {!isSmartPlaylist && (
+              {!isSmartPlaylist && isSavedPlaylist && (
                 <>
                   <button
                     type="button"
@@ -3285,6 +3316,22 @@ export function SettingsPages({
                     <MoreVertical className="w-[18px] h-[18px]" />
                   </button>
                 </>
+              )}
+              {isCommunityPreview && onSaveCommunityPlaylist && (
+                <button
+                  type="button"
+                  disabled={loadingCommunityId === pl.id}
+                  onClick={() => onSaveCommunityPlaylist(pl)}
+                  aria-label={`Ambil ${pl.name} ke Pustaka`}
+                  className="tap-press h-10 px-3.5 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-70"
+                >
+                  {loadingCommunityId === pl.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  <span>Ambil</span>
+                </button>
               )}
             </div>
           ) : undefined
@@ -3388,7 +3435,7 @@ export function SettingsPages({
             ) : (
               <CoverCollage
                 trackIds={pl.trackIds}
-                tracks={tracks}
+                tracks={allKnownTracks}
                 className="w-36 h-36 rounded-2xl shadow-xl mb-3"
               />
             )}
@@ -3398,6 +3445,12 @@ export function SettingsPages({
               {plTracks.length} lagu
               {pl.pinned ? ' · Disematkan' : ''}
             </p>
+            {loadingCommunityId === pl.id && (
+              <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1ed760]/12 border border-[#1ed760]/25 text-[11px] font-semibold text-[#1ed760]">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Memuat daftar lagu lengkap ({pl.targetCount || 100}+)...</span>
+              </div>
+            )}
             {plTracks.length > 0 && (
               <div className="flex items-center gap-2 mt-3.5 flex-wrap justify-center">
                 <button
@@ -3416,14 +3469,26 @@ export function SettingsPages({
                   <Shuffle className="w-3.5 h-3.5" />
                   <span>Acak</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onSaveSmartPlaylist(pl.name, pl.trackIds)}
-                  className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[#1ed760] text-xs font-bold cursor-pointer"
-                >
-                  <BookmarkPlus className="w-3.5 h-3.5" />
-                  <span>{isSmartPlaylist ? 'Simpan Jadi Playlist' : 'Simpan Salinan'}</span>
-                </button>
+                {isCommunityPreview && onSaveCommunityPlaylist ? (
+                  <button
+                    type="button"
+                    disabled={loadingCommunityId === pl.id}
+                    onClick={() => onSaveCommunityPlaylist(pl)}
+                    className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[#1ed760] text-xs font-bold cursor-pointer disabled:opacity-70"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>Ambil ke Pustaka</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSaveSmartPlaylist(pl.name, pl.trackIds)}
+                    className="tap-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full auv-card text-[#1ed760] text-xs font-bold cursor-pointer"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>{isSmartPlaylist ? 'Simpan Jadi Playlist' : 'Simpan Salinan'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onPlayPlaylistNext(pl)}

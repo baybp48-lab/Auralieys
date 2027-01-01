@@ -34,9 +34,10 @@ import {
   upsertGoogleUserDocs,
 } from './firebase';
 import type { AiAction } from './components/AuralieysAiModal';
-import { HomeTab } from './components/HomeTab';
+import { HomeTab, NEW_YEAR_2027_EXPIRY_MS } from './components/HomeTab';
 import { StringLights, WaveformDots } from './components/SharedUI';
 import { OfflineIndicator } from './components/PwaInstallKit';
+import { ZynovaIntroSplash } from './components/ZynovaIntroSplash';
 
 const AiSongStudioModal = lazy(() =>
   import('./components/AiSongStudioModal').then((m) => ({ default: m.AiSongStudioModal }))
@@ -217,22 +218,18 @@ export default function App() {
 
   const [settings, setSettings] = useState<StudioSettings>(() => {
     const saved = loadJson<Partial<StudioSettings>>(STORAGE_KEYS.SETTINGS, {});
-    let migratedOrient = false;
-    let migratedKaca = false;
+    let migratedLiquidLand = false;
     let migratedCleanAudio = false;
     try {
-      migratedOrient = Boolean(localStorage.getItem('zynova_landscape_migrated_v1'));
-      if (!migratedOrient) localStorage.setItem('zynova_landscape_migrated_v1', '1');
-      migratedKaca = Boolean(localStorage.getItem('zynova_kaca_landscape_v2'));
-      if (!migratedKaca) localStorage.setItem('zynova_kaca_landscape_v2', '1');
+      migratedLiquidLand = Boolean(localStorage.getItem('zynova_liquid_landscape_v3'));
+      if (!migratedLiquidLand) localStorage.setItem('zynova_liquid_landscape_v3', '1');
       migratedCleanAudio = Boolean(localStorage.getItem('zynova_clean_audio_v1'));
       if (!migratedCleanAudio) localStorage.setItem('zynova_clean_audio_v1', '1');
     } catch {
-      migratedOrient = true;
-      migratedKaca = true;
+      migratedLiquidLand = true;
       migratedCleanAudio = true;
     }
-    const nextLayout = !migratedKaca && (!saved.playerLayout || saved.playerLayout === 'tegak')
+    const nextLayout = !migratedLiquidLand
       ? 'kaca'
       : (saved.playerLayout || DEFAULT_SETTINGS.playerLayout);
     let rawName = saved.profileName || DEFAULT_SETTINGS.profileName;
@@ -245,7 +242,8 @@ export default function App() {
       ...saved,
       profileName: rawName,
       playerLayout: nextLayout,
-      orientationMode: !migratedOrient ? 'landscape' : (saved.orientationMode || 'landscape'),
+      orientationMode: !migratedLiquidLand ? 'landscape' : (saved.orientationMode || 'landscape'),
+      karaokeMode: false,
       volumeBoost: nextBoost,
       pbSpacePct: nextSpace,
       reverb: nextReverb,
@@ -261,6 +259,8 @@ export default function App() {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowPlayingSource, setNowPlayingSource] = useState('Beranda');
+  const [showIntroSplash, setShowIntroSplash] = useState(true);
+  const handleDoneIntroSplash = useCallback(() => setShowIntroSplash(false), []);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
@@ -286,6 +286,8 @@ export default function App() {
   const [upgradingSpotifyId, setUpgradingSpotifyId] = useState<string | null>(null);
   const [recentTracks, setRecentTracks] = useState<Track[]>([]);
   const [catalogTracks, setCatalogTracks] = useState<Track[]>([]);
+  const [previewPlaylist, setPreviewPlaylist] = useState<Playlist | null>(null);
+  const [previewPlaylistTracks, setPreviewPlaylistTracks] = useState<Track[]>([]);
 
   // New features: Saved Moments, A-B Loop, Tebak Lagu Live, Mode Fokus Pomodoro
   const [moments, setMoments] = useState<SavedMoment[]>(() =>
@@ -818,8 +820,11 @@ export default function App() {
     recentTracks.forEach((t) => {
       if (!map.has(t.id)) map.set(t.id, t);
     });
+    previewPlaylistTracks.forEach((t) => {
+      if (!map.has(t.id)) map.set(t.id, t);
+    });
     return Array.from(map.values());
-  }, [tracks, catalogTracks, recentTracks]);
+  }, [tracks, catalogTracks, recentTracks, previewPlaylistTracks]);
 
   const currentTrack: Track | undefined = useMemo(() => {
     const found = tracks.find((t) => t.id === playerState.currentTrackId);
@@ -1013,21 +1018,15 @@ export default function App() {
         }, 3200);
       };
 
-      const resolvePlaybackUrl = async (streamUrl: string): Promise<string> => {
+      const resolvePlaybackUrl = (streamUrl: string): string => {
         if (streamUrl.startsWith('blob:')) return streamUrl;
         const cachedBlob = getCachedFullAudioBlobUrl(streamUrl);
         if (cachedBlob) return cachedBlob;
-        // Same-origin streams (mobile/desktop web browser) stream directly via HTTP 206 Range requests
-        // without blocking playback on a multi-MB full download or risking mobile gesture expiry.
-        if (isSameOriginStreamUrl(streamUrl)) {
-          return streamUrl;
-        }
-        const blobUrl = await fetchFullAudioBlobUrl(streamUrl);
-        return blobUrl || streamUrl;
+        return normalizeFullStreamUrl(streamUrl) || streamUrl;
       };
 
       const startVerifiedFull = async (streamUrl: string, targetDur: number): Promise<boolean> => {
-        const playUrl = await resolvePlaybackUrl(streamUrl);
+        const playUrl = resolvePlaybackUrl(streamUrl);
         if (!stillActive()) return true;
         audioEngine.start(
           {
@@ -1049,7 +1048,7 @@ export default function App() {
           (normalizedTarget.fullResolved || isFullAudioUrl(normalizedTarget.audioUrl))
       );
 
-      // Instant path: local blob or already-cached RAM blob URL -> play immediately in 0ms!
+      // Instant path: local blob or full stream -> play immediately in 0ms with zero delay!
       if (isAlreadyBlob) {
         setResolvingTrackId(null);
         audioEngine.start(normalizedTarget, resetPosition, seekSec);
@@ -1058,55 +1057,28 @@ export default function App() {
       }
 
       if (isAlreadyFull && normalizedTarget.audioUrl) {
-        const cachedBlob = getCachedFullAudioBlobUrl(normalizedTarget.audioUrl);
-        if (cachedBlob) {
-          setResolvingTrackId(null);
-          audioEngine.start(
-            {
-              ...normalizedTarget,
-              audioUrl: cachedBlob,
-              fullResolved: true,
-              isPreviewOnly: false,
-            },
-            resetPosition,
-            seekSec
-          );
-          prefetchNext(normalizedTarget.id);
-          return;
-        }
-        setResolvingTrackId(normalizedTarget.id);
-        void getOfflineBlobUrl(normalizedTarget.id)
-          .then(async (offlineBlobUrl) => {
-            if (!stillActive()) return;
-            if (offlineBlobUrl) {
-              setResolvingTrackId(null);
-              audioEngine.start(
-                {
-                  ...normalizedTarget,
-                  audioUrl: offlineBlobUrl,
-                  fullResolved: true,
-                  isPreviewOnly: false,
-                },
-                resetPosition,
-                seekSec
-              );
-              prefetchNext(normalizedTarget.id);
-              return;
-            }
-            await startVerifiedFull(normalizedTarget.audioUrl!, normalizedTarget.duration);
-            setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
-            prefetchNext(normalizedTarget.id);
-          })
-          .catch(() => {
-            setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
-            if (stillActive()) {
-              audioEngine.start(normalizedTarget, resetPosition, seekSec);
-            }
-          });
+        setResolvingTrackId(null);
+        const playUrl = resolvePlaybackUrl(normalizedTarget.audioUrl);
+        audioEngine.start(
+          {
+            ...normalizedTarget,
+            audioUrl: playUrl,
+            fullResolved: true,
+            isPreviewOnly: false,
+          },
+          resetPosition,
+          seekSec
+        );
+        prefetchNext(normalizedTarget.id);
         return;
       }
 
-      // Resolve offline cache or full-length stream FIRST before ever touching a 30s preview URL
+      // If track already has an audioUrl (e.g. preview or stream), start playing immediately without delay!
+      if (normalizedTarget.audioUrl) {
+        audioEngine.start(normalizedTarget, resetPosition, seekSec);
+      }
+
+      // Concurrently upgrade to full-length audio stream in the background
       setResolvingTrackId(normalizedTarget.id);
       void getOfflineBlobUrl(normalizedTarget.id)
         .then(async (offlineBlobUrl) => {
@@ -1120,8 +1092,8 @@ export default function App() {
                 fullResolved: true,
                 isPreviewOnly: false,
               },
-              resetPosition,
-              seekSec
+              false,
+              audioEngine.getHtmlAudioTime() ?? seekSec
             );
             prefetchNext(normalizedTarget.id);
             return;
@@ -1132,24 +1104,18 @@ export default function App() {
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
             return;
           }
-          // One automatic retry with simplified title before touching any 30s preview
           if (!res?.streamUrl) {
-            await new Promise((r) => window.setTimeout(r, 450));
-            if (!stillActive()) {
-              setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
-              return;
-            }
             const simplifiedTitle = normalizedTarget.title
               .replace(/\s*\([^)]*\)/g, '')
               .replace(/\s*\[[^\]]*\]/g, '')
               .replace(/\s*[-–|].*$/, '')
               .trim();
-            res = await resolveFullTrackAudio(
-              simplifiedTitle && simplifiedTitle !== normalizedTarget.title
-                ? { ...normalizedTarget, title: simplifiedTitle, fullResolved: false }
-                : { ...normalizedTarget, fullResolved: false },
-              { skipCache: true }
-            );
+            if (simplifiedTitle && simplifiedTitle !== normalizedTarget.title) {
+              res = await resolveFullTrackAudio(
+                { ...normalizedTarget, title: simplifiedTitle, fullResolved: false },
+                { skipCache: true }
+              );
+            }
           }
           if (!stillActive()) {
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
@@ -1158,23 +1124,23 @@ export default function App() {
           if (res?.streamUrl && !isPreviewAudioUrl(res.streamUrl)) {
             applyFullAudioToTrack(normalizedTarget.id, res);
             const targetDur = res.duration || normalizedTarget.duration;
+            const currentSec = audioEngine.getHtmlAudioTime() ?? seekSec;
             await startVerifiedFull(res.streamUrl, targetDur);
+            if (currentSec && currentSec > 1) {
+              audioEngine.seekHtmlAudio(currentSec);
+            }
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
           } else {
             setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
-            if (isPreviewAudioUrl(normalizedTarget.audioUrl)) {
-              showToast('Memutar pratinjau 30 detik — lagu penuh belum terjangkau');
+            if (!normalizedTarget.audioUrl) {
+              audioEngine.start(normalizedTarget, resetPosition, seekSec);
             }
-            audioEngine.start(normalizedTarget, resetPosition, seekSec);
           }
           prefetchNext(normalizedTarget.id);
         })
         .catch(() => {
           setResolvingTrackId((prev) => (prev === normalizedTarget.id ? null : prev));
-          if (stillActive()) {
-            if (isPreviewAudioUrl(normalizedTarget.audioUrl)) {
-              showToast('Memutar pratinjau 30 detik — lagu penuh belum terjangkau');
-            }
+          if (stillActive() && !normalizedTarget.audioUrl) {
             audioEngine.start(normalizedTarget, resetPosition, seekSec);
           }
         });
@@ -2183,10 +2149,6 @@ export default function App() {
           });
           showToast('Power Amp 175% + Suara Besar aktif!');
           break;
-        case 'toggle_karaoke':
-          updateSettings({ karaokeMode: !settings.karaokeMode });
-          showToast(!settings.karaokeMode ? 'Mode Karaoke aktif' : 'Mode Karaoke dimatikan');
-          break;
         case 'open_song_studio':
           setAiOpen(false);
           setSongStudioOpen(true);
@@ -2209,7 +2171,7 @@ export default function App() {
           break;
       }
     },
-    [handleSelectSoundStyle, updateSettings, settings.bass, settings.karaokeMode, showToast]
+    [handleSelectSoundStyle, updateSettings, settings.bass, showToast]
   );
 
   const handleSaveSmartPlaylist = useCallback(
@@ -2261,16 +2223,34 @@ export default function App() {
     setPreviewTrack((prev) => (prev && prev.id === trackId ? { ...prev, lyrics: lines } : prev));
   }, []);
 
+  const lyricsFetchedMetaRef = useRef<Map<string, { dur: number; isSynced: boolean }>>(new Map());
+
   const fetchLyricsForTrack = useCallback(
     async (target: Track, manual = false) => {
       if (!target || !target.title) return;
-      if (!manual && autoLyricAttemptedRef.current.has(target.id)) return;
-      autoLyricAttemptedRef.current.add(target.id);
+      const durBucket = target.duration > 45 ? Math.round(target.duration / 15) * 15 : 0;
+      const attemptKey = `${target.id}::${durBucket}`;
+      if (!manual && autoLyricAttemptedRef.current.has(attemptKey)) return;
+      autoLyricAttemptedRef.current.add(attemptKey);
       setLyricsLoading(true);
       try {
-        const res = await fetchRealLyrics(target.title, target.artist, target.duration);
+        const prevMeta = lyricsFetchedMetaRef.current.get(target.id);
+        const res = await fetchRealLyrics(target.title, target.artist, target.duration, manual);
+        lyricsFetchedMetaRef.current.set(target.id, {
+          dur: target.duration,
+          isSynced: res.isSynced,
+        });
         if (res.found && res.lines.length >= 2) {
-          applyLyricsToTrack(target.id, res.lines);
+          const existingLastT = target.lyrics.length > 0 ? target.lyrics[target.lyrics.length - 1].t : 0;
+          const nextLastT = res.lines[res.lines.length - 1].t;
+          const isExistingPlaceholder =
+            target.lyrics.length <= 3 &&
+            target.lyrics.some((l) => /pratinjau|edit untuk tempel|file audio asli|impor lokal/i.test(l.text));
+          const durationShifted = Boolean(prevMeta && Math.abs(target.duration - prevMeta.dur) >= 10);
+          // Avoid overwriting already-complete lyrics unless user tapped refresh, placeholder, longer/more complete, or real duration shifted
+          if (manual || isExistingPlaceholder || durationShifted || nextLastT >= existingLastT - 2 || res.lines.length > target.lyrics.length) {
+            applyLyricsToTrack(target.id, res.lines);
+          }
           if (manual) {
             showToast(res.isSynced ? `Lirik tersinkron ditemukan (${res.lines.length} baris)` : `Lirik ditemukan (${res.lines.length} baris)`);
           }
@@ -2284,13 +2264,23 @@ export default function App() {
     [applyLyricsToTrack, showToast]
   );
 
-  // Auto-fetch real synced lyrics whenever a track plays with only placeholder lyrics (<= 3 lines)
+  // Auto-fetch real full-length synced lyrics for placeholders, truncated lyrics, or after real audio duration settles
   useEffect(() => {
     if (!currentTrack) return;
     const isPlaceholder =
       currentTrack.lyrics.length <= 3 &&
       currentTrack.lyrics.some((l) => /pratinjau|edit untuk tempel|file audio asli|impor lokal/i.test(l.text));
-    if (isPlaceholder) {
+    const lastT = currentTrack.lyrics.length > 0 ? currentTrack.lyrics[currentTrack.lyrics.length - 1].t : 0;
+    const isTruncated =
+      currentTrack.duration >= 70 &&
+      currentTrack.lyrics.length >= 2 &&
+      lastT < currentTrack.duration * 0.48;
+    const fetchedMeta = lyricsFetchedMetaRef.current.get(currentTrack.id);
+    const durationSettledChanged =
+      Boolean(fetchedMeta) &&
+      currentTrack.duration > 45 &&
+      Math.abs(currentTrack.duration - (fetchedMeta?.dur || 0)) >= (fetchedMeta?.isSynced ? 10 : 6);
+    if (isPlaceholder || isTruncated || durationSettledChanged) {
       fetchLyricsForTrack(currentTrack, false);
     }
   }, [currentTrack, fetchLyricsForTrack]);
@@ -2609,6 +2599,7 @@ export default function App() {
       return;
     }
     lastFrameRef.current = performance.now();
+    let lastUiSync = 0;
     const tick = (now: number) => {
       const realDt = (now - lastFrameRef.current) / 1000;
       const dt = realDt * (settings.pbSpeed || 1);
@@ -2707,32 +2698,43 @@ export default function App() {
         }
       }
 
-      setCurrentTime((prev) => {
-        const next = mediaTime !== null ? mediaTime : usingRealAudio ? prev : prev + dt;
-        // Enforce A-B Loop cleanly
-        if (loopA !== null && loopB !== null && loopB > loopA + 0.5 && next >= loopB) {
-          audioEngine.seekHtmlAudio(loopA);
-          return loopA;
-        }
-        // Real audio/HLS streams rely on native 'ended' callback; synth fallback advances here
-        if (mediaTime === null && next >= currentTrack.duration) {
-          if (playerState.repeat === 'one') {
+      // Update React UI clock at ~8fps instead of 60fps to eliminate tap/scroll lag across the entire app
+      if (now - lastUiSync >= 125) {
+        lastUiSync = now;
+        setCurrentTime((prev) => {
+          const next = mediaTime !== null ? mediaTime : usingRealAudio ? prev : curTimeNow;
+          // Enforce A-B Loop cleanly
+          if (loopA !== null && loopB !== null && loopB > loopA + 0.5 && next >= loopB) {
+            audioEngine.seekHtmlAudio(loopA);
+            currentTimeRef.current = loopA;
+            return loopA;
+          }
+          // Real audio/HLS streams rely on native 'ended' callback; synth fallback advances here
+          if (mediaTime === null && next >= currentTrack.duration) {
+            if (playerState.repeat === 'one') {
+              currentTimeRef.current = 0;
+              return 0;
+            }
+            if (
+              playerState.repeat === 'off' &&
+              !playerState.shuffle &&
+              settings.pbEndQueue === 'Berhenti' &&
+              queueTracks[queueTracks.length - 1]?.id === currentTrack.id
+            ) {
+              pauseTrack();
+              currentTimeRef.current = 0;
+              return 0;
+            }
+            window.setTimeout(() => nextTrack(), 0);
+            currentTimeRef.current = 0;
             return 0;
           }
-          if (
-            playerState.repeat === 'off' &&
-            !playerState.shuffle &&
-            settings.pbEndQueue === 'Berhenti' &&
-            queueTracks[queueTracks.length - 1]?.id === currentTrack.id
-          ) {
-            pauseTrack();
-            return 0;
-          }
-          window.setTimeout(() => nextTrack(), 0);
-          return 0;
-        }
-        return next;
-      });
+          currentTimeRef.current = next;
+          return next;
+        });
+      } else if (mediaTime === null && !usingRealAudio) {
+        currentTimeRef.current = curTimeNow;
+      }
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
@@ -2965,9 +2967,12 @@ export default function App() {
   }, [showToast]);
 
   const [loadingCommunityId, setLoadingCommunityId] = useState<string | null>(null);
+  const expandedCommunityCacheRef = useRef<Map<string, Track[]>>(new Map());
 
   const expandCommunityPlaylist = useCallback(
     async (pl: Playlist): Promise<Track[]> => {
+      const cached = expandedCommunityCacheRef.current.get(pl.id);
+      if (cached && cached.length >= 50) return cached;
       const baseTracks = pl.trackIds
         .map((id) => POPULAR_TRACKS.find((t) => t.id === id) || allKnownTracks.find((t) => t.id === id))
         .filter((t): t is Track => Boolean(t));
@@ -2978,9 +2983,75 @@ export default function App() {
           ? [pl.seedQuery]
           : [];
       if (queries.length === 0) return baseTracks;
-      return loadCommunityPlaylistTracks(pl.id, queries, baseTracks, pl.targetCount || 100);
+      const expanded = await loadCommunityPlaylistTracks(pl.id, queries, baseTracks, pl.targetCount || 100);
+      if (expanded.length > 0) {
+        expandedCommunityCacheRef.current.set(pl.id, expanded);
+      }
+      return expanded;
     },
     [allKnownTracks]
+  );
+
+  const handleOpenHomePlaylist = useCallback(
+    async (pl: Playlist) => {
+      const existing = playlists.find(
+        (p) => p.id === pl.id || p.name.toLowerCase() === pl.name.toLowerCase()
+      );
+      if (existing) {
+        setPreviewPlaylist(null);
+        setSelectedPlaylistId(existing.id);
+        setSubPage('playlist');
+        return;
+      }
+
+      const cached = expandedCommunityCacheRef.current.get(pl.id);
+      if (cached && cached.length > 0) {
+        setPreviewPlaylistTracks((prev) => {
+          const ids = new Set(prev.map((t) => t.id));
+          const additions = cached.filter((t) => !ids.has(t.id));
+          return additions.length > 0 ? [...additions, ...prev] : prev;
+        });
+        setPreviewPlaylist({
+          ...pl,
+          trackIds: cached.map((t) => t.id),
+          countDisplay: cached.length,
+        });
+        setSelectedPlaylistId(pl.id);
+        setSubPage('playlist');
+        return;
+      }
+
+      setPreviewPlaylist(pl);
+      setSelectedPlaylistId(pl.id);
+      setSubPage('playlist');
+
+      const hasSeed = Boolean(pl.seedQueries?.length || pl.seedQuery);
+      if (hasSeed && pl.trackIds.length < 50) {
+        setLoadingCommunityId(pl.id);
+        try {
+          const expanded = await expandCommunityPlaylist(pl);
+          if (expanded.length > 0) {
+            setPreviewPlaylistTracks((prev) => {
+              const ids = new Set(prev.map((t) => t.id));
+              const additions = expanded.filter((t) => !ids.has(t.id));
+              return additions.length > 0 ? [...additions, ...prev] : prev;
+            });
+            setPreviewPlaylist((cur) =>
+              cur && cur.id === pl.id
+                ? {
+                    ...cur,
+                    trackIds: expanded.map((t) => t.id),
+                    countDisplay: expanded.length,
+                  }
+                : cur
+            );
+          }
+        } finally {
+          setLoadingCommunityId((prev) => (prev === pl.id ? null : prev));
+        }
+      }
+    },
+    [playlists, expandCommunityPlaylist]
   );
 
   const handleSaveCommunityPlaylist = useCallback(
@@ -2989,8 +3060,34 @@ export default function App() {
         (p) => p.id === pl.id || p.name.toLowerCase() === pl.name.toLowerCase()
       );
       if (existing && (existing.trackIds.length >= 50 || (!pl.seedQuery && !pl.seedQueries?.length))) {
+        setPreviewPlaylist(null);
         setSelectedPlaylistId(existing.id);
         setSubPage('playlist');
+        return;
+      }
+      const cached = expandedCommunityCacheRef.current.get(pl.id);
+      if (cached && cached.length >= 50) {
+        const newPl: Playlist = {
+          ...(existing || pl),
+          id: existing ? existing.id : pl.id,
+          seedQuery: pl.seedQuery || existing?.seedQuery,
+          seedQueries: pl.seedQueries || existing?.seedQueries,
+          targetCount: pl.targetCount || existing?.targetCount,
+          trackIds: cached.map((t) => t.id),
+          countDisplay: cached.length,
+          pinned: existing ? existing.pinned : false,
+        };
+        setTracks((prev) => {
+          const ids = new Set(prev.map((t) => t.id));
+          return [...cached.filter((t) => !ids.has(t.id)), ...prev];
+        });
+        setPlaylists((prev) =>
+          existing ? prev.map((p) => (p.id === existing.id ? newPl : p)) : [newPl, ...prev]
+        );
+        setPreviewPlaylist(null);
+        setSelectedPlaylistId(newPl.id);
+        setSubPage('playlist');
+        showToast(`"${newPl.name}" (${cached.length} lagu) siap di Pustaka!`);
         return;
       }
       setLoadingCommunityId(pl.id);
@@ -3020,6 +3117,7 @@ export default function App() {
             ? prev.map((p) => (p.id === existing.id ? newPl : p))
             : [newPl, ...prev]
         );
+        setPreviewPlaylist(null);
         setSelectedPlaylistId(newPl.id);
         setSubPage('playlist');
         showToast(`"${newPl.name}" (${finalTracks.length} lagu) siap di Pustaka!`);
@@ -3045,6 +3143,11 @@ export default function App() {
           const expanded = await expandCommunityPlaylist(livePl);
           if (expanded.length > 0) {
             list = expanded;
+            setPreviewPlaylistTracks((prev) => {
+              const ids = new Set(prev.map((t) => t.id));
+              const additions = expanded.filter((t) => !ids.has(t.id));
+              return additions.length > 0 ? [...additions, ...prev] : prev;
+            });
             // If user already saved this playlist in Pustaka, upgrade its track count too
             if (playlists.some((p) => p.id === livePl.id)) {
               setTracks((prev) => {
@@ -3474,8 +3577,8 @@ export default function App() {
           />
         )}
 
-        {/* Decorative New Year String Lights */}
-        <StringLights visible={settings.appNewYearDecor} />
+        {/* Decorative New Year String Lights (auto-hides after Jan 10, 2027 23:59) */}
+        <StringLights visible={settings.appNewYearDecor && Date.now() < NEW_YEAR_2027_EXPIRY_MS} />
 
         {/* Dynamic Island hanya tampil di luar APK (overlay Android / PiP) saat lagu diputar */}
 
@@ -3533,8 +3636,10 @@ export default function App() {
                 setSearchSeedQuery(seed || '');
                 setSubPage('search');
               }}
+              onOpenRecap2026={() => setSheet({ type: '2026' })}
               onClearAllPrompt={() => setSheet({ type: 'confirmClearAll' })}
               loadingCommunityId={loadingCommunityId}
+              onOpenCommunityPlaylist={handleOpenHomePlaylist}
               onSaveCommunityPlaylist={handleSaveCommunityPlaylist}
               onPlayPlaylist={handlePlayHomePlaylist}
             />
@@ -3647,12 +3752,15 @@ export default function App() {
         {/* Sub-pages */}
         {subPage !== null && (
           <Suspense fallback={null}>
-            <SettingsPages
+          <SettingsPages
           subPage={subPage}
           tracks={tracks}
           allKnownTracks={allKnownTracks}
           playlists={playlists}
           selectedPlaylistId={selectedPlaylistId}
+          previewPlaylist={previewPlaylist}
+          loadingCommunityId={loadingCommunityId}
+          onSaveCommunityPlaylist={handleSaveCommunityPlaylist}
           state={playerState}
           settings={settings}
           currentTrack={currentTrack}
@@ -4821,14 +4929,29 @@ export default function App() {
               })()}
 
               {sheet.type === '2026' && (
-                <div className="space-y-2">
-                  <h3 className="text-base font-extrabold text-[var(--text-primary)]">Statistik Kamu</h3>
-                  <p className="text-sm text-[var(--text-secondary)] leading-relaxed tabular-nums">
-                    Lagu tersimpan: <strong className="text-[var(--text-primary)]">{tracks.length}</strong>
-                    <br />
-                    Playlist tersimpan: <strong className="text-[var(--text-primary)]">{playlists.length}</strong>
-                    <br />
-                    Favorit: <strong className="text-[var(--text-primary)]">{playerState.likes.length}</strong>
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-[11.5px] font-semibold text-amber-400">2026 → 2027</p>
+                    <h3 className="text-lg font-extrabold text-[var(--text-primary)] tracking-tight">
+                      Kilas Balik 2026 Kamu
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="auv-card rounded-2xl p-3 text-center">
+                      <div className="text-[18px] font-extrabold text-[#1ed760] tabular-nums">{tracks.length}</div>
+                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">Lagu</div>
+                    </div>
+                    <div className="auv-card rounded-2xl p-3 text-center">
+                      <div className="text-[18px] font-extrabold text-[var(--text-primary)] tabular-nums">{playlists.length}</div>
+                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">Playlist</div>
+                    </div>
+                    <div className="auv-card rounded-2xl p-3 text-center">
+                      <div className="text-[18px] font-extrabold text-amber-400 tabular-nums">{playerState.likes.length}</div>
+                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">Favorit</div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    Selamat tinggal 2026, selamat datang 2027! Terus nikmati setiap lagu bersama Zynova.
                   </p>
                 </div>
               )}
@@ -5204,6 +5327,14 @@ export default function App() {
         {/* Offline network state indicator */}
         <OfflineIndicator />
       </div>
+
+      {/* Smooth GPU-composited APK Cover Intro Animation on launch */}
+      {showIntroSplash && (
+        <ZynovaIntroSplash
+          smoothAnim={settings.pSmoothAnim}
+          onDone={handleDoneIntroSplash}
+        />
+      )}
     </div>
   );
 }

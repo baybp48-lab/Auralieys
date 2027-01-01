@@ -1007,6 +1007,10 @@ class AuvalysAudioEngine {
     this.syncMediaRate();
   }
 
+  public getEffectivePlaybackRate(): number {
+    return this.computeEffectiveAudioRate();
+  }
+
   public getCurrentPan(): number {
     if (!this.spatialActive) return 0;
     const elapsedSec = (performance.now() - this.spatialStartMs) / 1000;
