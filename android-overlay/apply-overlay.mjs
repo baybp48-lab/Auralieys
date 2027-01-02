@@ -65,6 +65,7 @@ if (fs.existsSync(manifestPath)) {
   let xml = fs.readFileSync(manifestPath, 'utf8');
   const perms = [
     '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
@@ -123,8 +124,8 @@ if (fs.existsSync(gradlePath)) {
     // Keep applicationId fixed forever so Android recognizes every APK as an update to the same app
     gradle = gradle.replace(/applicationId\s+"[^"]*"/, 'applicationId "com.zynova.studio"');
 
-    let baseVersionCode = 240;
-    let versionName = '2.4.0';
+    let baseVersionCode = 250;
+    let versionName = '2.5.0';
     if (fs.existsSync(versionJsonPath)) {
       const manifest = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
       if (typeof manifest.versionCode === 'number' && Number.isFinite(manifest.versionCode)) {
@@ -143,9 +144,9 @@ if (fs.existsSync(gradlePath)) {
     gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${finalVersionCode}`);
     gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
 
-    // Inject env-backed signingConfig so both debug & release APKs share identical SHA-256 signature
+    // Inject env-backed signingConfig so every APK update shares identical SHA-256 signature
     const ksPath = (process.env.ZYNOVA_KEYSTORE_PATH || '').trim();
-    if (ksPath && fs.existsSync(ksPath) && !gradle.includes('signingConfigs {')) {
+    if (ksPath && fs.existsSync(ksPath) && !gradle.includes('zynova {')) {
       const signingBlock = `    signingConfigs {
         zynova {
             def ksPath = System.getenv("ZYNOVA_KEYSTORE_PATH")
@@ -158,28 +159,39 @@ if (fs.existsSync(gradlePath)) {
         }
     }
     buildTypes {`;
-      gradle = gradle.replace(/\s*buildTypes\s*\{/, `\n${signingBlock}`);
+      if (gradle.includes('signingConfigs {')) {
+        gradle = gradle.replace(
+          /signingConfigs\s*\{/,
+          `signingConfigs {\n        zynova {\n            def ksPath = System.getenv("ZYNOVA_KEYSTORE_PATH")\n            if (ksPath) {\n                storeFile file(ksPath)\n                storePassword System.getenv("ZYNOVA_KEYSTORE_PASSWORD") ?: "android"\n                keyAlias System.getenv("ZYNOVA_KEY_ALIAS") ?: "androiddebugkey"\n                keyPassword System.getenv("ZYNOVA_KEY_PASSWORD") ?: (System.getenv("ZYNOVA_KEYSTORE_PASSWORD") ?: "android")\n            }\n        }`
+        );
+      } else {
+        gradle = gradle.replace(/\s*buildTypes\s*\{/, `\n${signingBlock}`);
+      }
     }
 
     if (gradle.includes('signingConfigs {') && gradle.includes('zynova {')) {
-      // Ensure debug buildType uses signingConfigs.zynova
-      if (/debug\s*\{/.test(gradle) && !/debug\s*\{[^}]*signingConfig\s+signingConfigs\.zynova/.test(gradle)) {
-        gradle = gradle.replace(
-          /debug\s*\{/,
-          `debug {\n            signingConfig signingConfigs.zynova`
-        );
-      } else if (!/debug\s*\{/.test(gradle)) {
+      // Ensure debug buildType uses signingConfigs.zynova (without duplicate lines)
+      if (/debug\s*\{/.test(gradle)) {
+        if (!/debug\s*\{[\s\S]{0,180}signingConfig\s+signingConfigs\.zynova/.test(gradle)) {
+          gradle = gradle.replace(
+            /debug\s*\{/,
+            `debug {\n            signingConfig signingConfigs.zynova`
+          );
+        }
+      } else {
         gradle = gradle.replace(
           /buildTypes\s*\{/,
           `buildTypes {\n        debug {\n            signingConfig signingConfigs.zynova\n        }`
         );
       }
-      // Ensure release buildType also uses signingConfigs.zynova
-      if (/release\s*\{/.test(gradle) && !/release\s*\{[^}]*signingConfig\s+signingConfigs\.zynova/.test(gradle)) {
-        gradle = gradle.replace(
-          /release\s*\{/,
-          `release {\n            signingConfig signingConfigs.zynova`
-        );
+      // Ensure release buildType also uses signingConfigs.zynova (without duplicate lines)
+      if (/release\s*\{/.test(gradle)) {
+        if (!/release\s*\{[\s\S]{0,180}signingConfig\s+signingConfigs\.zynova/.test(gradle)) {
+          gradle = gradle.replace(
+            /release\s*\{/,
+            `release {\n            signingConfig signingConfigs.zynova`
+          );
+        }
       }
     }
 

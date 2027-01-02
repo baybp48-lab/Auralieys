@@ -45,6 +45,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -372,12 +373,16 @@ public class DynamicIslandOverlayService extends Service {
 
     private void promoteForegroundNotification() {
         Notification notif = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIF_ID, notif);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIF_ID, notif);
+            }
+            foregroundStarted = true;
+        } catch (Exception ignored) {
+            foregroundStarted = false;
         }
-        foregroundStarted = true;
     }
 
     @Override
@@ -524,14 +529,40 @@ public class DynamicIslandOverlayService extends Service {
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(6000);
                 conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("User-Agent", "Zynova/2.4 Android");
-                if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 400) {
-                    try (InputStream is = conn.getInputStream()) {
+                conn.setRequestProperty("User-Agent", "Zynova/2.5 Android");
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 400) {
+                    final int maxBytes = 2 * 1024 * 1024;
+                    int declaredLen = conn.getContentLength();
+                    if (declaredLen > maxBytes) {
+                        return;
+                    }
+                    try (InputStream is = conn.getInputStream();
+                         ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[8192];
+                        int total = 0;
+                        int read;
+                        while ((read = is.read(buf)) != -1) {
+                            total += read;
+                            if (total > maxBytes) {
+                                return;
+                            }
+                            bos.write(buf, 0, read);
+                        }
+                        byte[] data = bos.toByteArray();
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+                        int maxDim = 256;
+                        int sample = 1;
+                        while ((bounds.outWidth / sample) > maxDim * 2 || (bounds.outHeight / sample) > maxDim * 2) {
+                            sample *= 2;
+                        }
                         BitmapFactory.Options opts = new BitmapFactory.Options();
                         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                        Bitmap raw = BitmapFactory.decodeStream(is, null, opts);
+                        opts.inSampleSize = Math.max(1, sample);
+                        Bitmap raw = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
                         if (raw != null) {
-                            int maxDim = 256;
                             Bitmap scaled = raw;
                             if (raw.getWidth() > maxDim || raw.getHeight() > maxDim) {
                                 float ratio = Math.min((float) maxDim / raw.getWidth(), (float) maxDim / raw.getHeight());
@@ -1196,10 +1227,12 @@ public class DynamicIslandOverlayService extends Service {
     }
 
     private void updateNotification() {
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null) {
-            nm.notify(NOTIF_ID, buildNotification());
-        }
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_ID, buildNotification());
+            }
+        } catch (Exception ignored) { }
     }
 
     @Override

@@ -711,9 +711,9 @@ export function SettingsPages({
                       className="tap-press w-14 h-14 rounded-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] font-black text-xl flex items-center justify-center shrink-0 overflow-hidden cursor-pointer ring-2 ring-[var(--border-glass)] shadow-md"
                       aria-label="Edit profil"
                     >
-                      {authUser?.photoURL ? (
+                      {(settings.profileAvatar || authUser?.photoURL) ? (
                         <img
-                          src={authUser.photoURL}
+                          src={settings.profileAvatar || authUser?.photoURL || ''}
                           alt={settings.profileName || 'Zynova User'}
                           className="w-full h-full object-cover"
                           referrerPolicy="no-referrer"
@@ -1133,7 +1133,7 @@ export function SettingsPages({
                                   ? 'Versi baru tersedia — ketuk untuk lihat & update'
                                   : 'Cek versi terbaru & lihat daftar perbaikan'
                               }
-                              value={updateAvailable ? 'Ada Update' : `v${appVersion || '2.4.0'}`}
+                              value={updateAvailable ? 'Ada Update' : `v${appVersion || '2.5.0'}`}
                               onClick={onOpenUpdateModal}
                             />
                           )}

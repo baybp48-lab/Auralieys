@@ -22,6 +22,7 @@ import {
   Download,
   ListEnd,
   Sparkles,
+  Camera,
 } from 'lucide-react';
 import { type User as FirebaseUser, onAuthStateChanged } from 'firebase/auth';
 import { audioEngine } from './audioEngine';
@@ -139,10 +140,13 @@ import {
 } from './config/appVersion';
 import { UpdateModal } from './components/UpdateModal';
 import { ListenRoomSheet } from './components/ListenRoomSheet';
+import { globalChatClient } from './services/globalChatClient';
+import { compressImageFileToDataUrl } from './utils/imageCompress';
 import {
   computeLiveRoomPosition,
   listenRoomClient,
   normalizeRoomCode,
+  RoomErrorEvent,
   RoomSnapshot,
   RoomTrackSnapshot,
   toRoomTrackSnapshot,
@@ -188,6 +192,7 @@ type SheetState =
   | { type: 'pinSetup' }
   | { type: 'titik' }
   | { type: 'room' }
+  | { type: 'globalChat' }
   | { type: '2026' }
   | { type: 'history' };
 
@@ -310,6 +315,8 @@ export default function App() {
   const [isLocked, setIsLocked] = useState<boolean>(() => Boolean(settings.pinHash));
   const [profileNameDraft, setProfileNameDraft] = useState('');
   const [profileHandleDraft, setProfileHandleDraft] = useState('');
+  const [profileAvatarDraft, setProfileAvatarDraft] = useState('');
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinConfirm, setPinConfirm] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -371,6 +378,14 @@ export default function App() {
     }
     return 'ZYNOVA-2027';
   });
+  const [roomInviteKey, setRoomInviteKey] = useState<string>(() => {
+    try {
+      return (new URLSearchParams(window.location.search).get('key') || '').trim().slice(0, 64);
+    } catch {
+      return '';
+    }
+  });
+  const [roomError, setRoomError] = useState<RoomErrorEvent | null>(null);
   const [roomSnapshot, setRoomSnapshot] = useState<RoomSnapshot | null>(null);
   const [roomConnStatus, setRoomConnStatus] = useState<'connecting' | 'connected' | 'fallback' | 'disconnected'>('disconnected');
   const [roomAutoSync, setRoomAutoSync] = useState(true);
@@ -461,26 +476,39 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const tracksPersistRef = useRef(tracks);
+  const playlistsPersistRef = useRef(playlists);
+  const playerStatePersistRef = useRef(playerState);
+  tracksPersistRef.current = tracks;
+  playlistsPersistRef.current = playlists;
+  playerStatePersistRef.current = playerState;
+
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(tracks));
-    } catch {
-      void saveLibraryTracksOverflow(tracks);
-    }
-    if (tracks.length > 250) {
-      void saveLibraryTracksOverflow(tracks);
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(tracks));
+      } catch {
+        void saveLibraryTracksOverflow(tracks);
+      }
+      if (tracks.length > 250) {
+        void saveLibraryTracksOverflow(tracks);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [tracks]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(playlists));
-    } catch {
-      void saveLibraryPlaylistsOverflow(playlists);
-    }
-    if (playlists.some((p) => p.trackIds.length > 100)) {
-      void saveLibraryPlaylistsOverflow(playlists);
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(playlists));
+      } catch {
+        void saveLibraryPlaylistsOverflow(playlists);
+      }
+      if (playlists.some((p) => p.trackIds.length > 100)) {
+        void saveLibraryPlaylistsOverflow(playlists);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [playlists]);
 
   useEffect(() => {
@@ -488,8 +516,39 @@ export default function App() {
   }, [settings]);
 
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEYS.STATE, JSON.stringify(playerState)); } catch { /* ignore */ }
+    const timer = window.setTimeout(() => {
+      try { localStorage.setItem(STORAGE_KEYS.STATE, JSON.stringify(playerState)); } catch { /* ignore */ }
+    }, 1000);
+    return () => window.clearTimeout(timer);
   }, [playerState]);
+
+  useEffect(() => {
+    const flushState = () => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.STATE, JSON.stringify(playerStatePersistRef.current));
+      } catch { /* ignore */ }
+      try {
+        localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(tracksPersistRef.current));
+      } catch {
+        void saveLibraryTracksOverflow(tracksPersistRef.current);
+      }
+      try {
+        localStorage.setItem(STORAGE_KEYS.PLAYLISTS, JSON.stringify(playlistsPersistRef.current));
+      } catch {
+        void saveLibraryPlaylistsOverflow(playlistsPersistRef.current);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushState();
+    };
+    window.addEventListener('pagehide', flushState);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushState);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flushState();
+    };
+  }, []);
 
   useEffect(() => {
     try { localStorage.setItem('zynova_studio_moments_v1', JSON.stringify(moments)); } catch { /* ignore */ }
@@ -2246,6 +2305,20 @@ export default function App() {
   const handleAiAction = useCallback(
     (action: AiAction) => {
       switch (action.type) {
+        case 'enable_bypass':
+          updateSettings({ fxBypass: true });
+          showToast('Bypass Efek aktif — jalur audio bersih & bebas patah-patah!');
+          break;
+        case 'set_quality_balanced':
+          updateSettings({ pbQuality: 'Seimbang', fxBypass: false });
+          showToast('Kualitas audio disetel ke Normal (160k)');
+          break;
+        case 'toggle_karaoke': {
+          const next = !settings.karaokeMode;
+          updateSettings({ karaokeMode: next });
+          showToast(next ? 'Mode Karaoke aktif!' : 'Mode Karaoke dimatikan');
+          break;
+        }
         case 'set_style': {
           const valid = SOUND_STYLES.find((s) => s.id === action.payload);
           if (valid) {
@@ -2258,6 +2331,7 @@ export default function App() {
             volume: 100,
             volumeBoost: 175,
             bass: Math.max(4, settings.bass),
+            fxBypass: false,
             pbLoudness: 'Normalisasi (-14 LUFS)',
           });
           showToast('Power Amp 175% + Suara Besar aktif!');
@@ -2280,11 +2354,20 @@ export default function App() {
           setSubPage(null);
           setPlayerState((prev) => ({ ...prev, activeTab: 'fx' }));
           break;
+        case 'open_listen_room':
+          setAiOpen(false);
+          setSubPage(null);
+          setSheet({ type: 'room' });
+          break;
+        case 'open_settings':
+          setAiOpen(false);
+          setSubPage('settings');
+          break;
         default:
           break;
       }
     },
-    [handleSelectSoundStyle, updateSettings, settings.bass, showToast]
+    [handleSelectSoundStyle, updateSettings, settings.bass, settings.karaokeMode, showToast]
   );
 
   const handleSaveSmartPlaylist = useCallback(
@@ -2825,25 +2908,36 @@ export default function App() {
     settings.pbSpeed,
   ]);
 
-  // In-app Update Checker (checks /api/app/version on backend, falls back to static /version.json)
+  // In-app Update Checker (checks /api/app-version on backend, falls back to /api/app/version and /version.json)
   const checkForAppUpdates = useCallback(
     async (manual = false) => {
       setUpdateChecking(true);
       try {
         const base = getApiBaseUrl();
-        const apiUrl = base ? `${base.replace(/\/+$/, '')}/api/app/version` : '/api/app/version';
+        const originPrefix = base ? base.replace(/\/+$/, '') : '';
+        const candidates = [
+          originPrefix ? `${originPrefix}/api/app-version` : '/api/app-version',
+          originPrefix ? `${originPrefix}/api/app/version` : '/api/app/version',
+          '/version.json',
+        ];
         let data: RemoteVersionManifest | null = null;
-        try {
-          const res = await fetch(apiUrl, { credentials: 'omit', cache: 'no-store' });
-          if (res.ok) data = (await res.json()) as RemoteVersionManifest;
-        } catch {
-          // fallback to static version.json
+        for (const url of candidates) {
+          try {
+            const res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+            if (!res.ok) continue;
+            const parsed = (await res.json()) as RemoteVersionManifest;
+            if (parsed && (typeof parsed.version === 'string' || typeof parsed.versionCode === 'number')) {
+              data = {
+                ...parsed,
+                versionCode: Number(parsed.versionCode) || 0,
+              };
+              break;
+            }
+          } catch {
+            // try next fallback source
+          }
         }
-        if (!data) {
-          const fallbackRes = await fetch('/version.json', { cache: 'no-store' });
-          if (fallbackRes.ok) data = (await fallbackRes.json()) as RemoteVersionManifest;
-        }
-        if (data && typeof data.versionCode === 'number') {
+        if (data) {
           setRemoteVersion(data);
           setUpdateLastCheckedAt(
             new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
@@ -2874,14 +2968,18 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [checkForAppUpdates]);
 
-  // Auto-open Dengar Bersama if launched via ?room=CODE link
+  // Auto-open Dengar Bersama if launched via ?room=CODE (&key=INVITE_KEY) link
   useEffect(() => {
     try {
-      const p = new URLSearchParams(window.location.search).get('room');
+      const params = new URLSearchParams(window.location.search);
+      const p = params.get('room');
+      const k = (params.get('key') || '').trim().slice(0, 64);
       if (p) {
         const clean = normalizeRoomCode(p);
         if (clean) {
           setRoomCode(clean);
+          setRoomInviteKey(k);
+          setRoomError(null);
           setSheet({ type: 'room' });
         }
       }
@@ -2894,21 +2992,33 @@ export default function App() {
   useEffect(() => {
     const unsubSnap = listenRoomClient.onSnapshot((snap) => {
       setRoomSnapshot(snap);
+      setRoomError(null);
+      if (snap.code) {
+        setRoomCode((prev) => (prev === snap.code ? prev : snap.code));
+      }
     });
     const unsubStatus = listenRoomClient.onStatus((st) => {
       setRoomConnStatus(st);
     });
+    const unsubError = listenRoomClient.onError((err) => {
+      setRoomError(err);
+      showToast(err.message);
+    });
     return () => {
       unsubSnap();
       unsubStatus();
+      unsubError();
     };
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
-    if (sheet?.type === 'room') {
-      listenRoomClient.join(roomCode, settings.profileName || 'Pendengar Zynova');
+    if (sheet?.type === 'room' || sheet?.type === 'globalChat') {
+      listenRoomClient.join(roomCode, settings.profileName || 'Pendengar Zynova', {
+        inviteKey: roomInviteKey || undefined,
+        avatar: settings.profileAvatar || authUser?.photoURL || undefined,
+      });
     }
-  }, [sheet?.type, roomCode, settings.profileName]);
+  }, [sheet?.type, roomCode, roomInviteKey, settings.profileName, settings.profileAvatar, authUser?.photoURL]);
 
   const handleFollowRoomTrack = useCallback(
     (rt: RoomTrackSnapshot, posSec: number, shouldPlay: boolean) => {
@@ -4130,8 +4240,10 @@ export default function App() {
 
         {/* Main Scrollable Content */}
         <main
-          className={`relative z-10 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar auv-scroller px-4 pt-11 ${
-            currentTrack || activeSpotifyPlaylist ? 'pb-[158px]' : 'pb-[94px]'
+          className={`relative z-10 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar auv-scroller px-4 pt-[calc(env(safe-area-inset-top,0px)+44px)] ${
+            currentTrack || activeSpotifyPlaylist
+              ? 'pb-[calc(env(safe-area-inset-bottom,0px)+158px)]'
+              : 'pb-[calc(env(safe-area-inset-bottom,0px)+94px)]'
           }`}
         >
           {playerState.activeTab === 'beranda' && (
@@ -4279,6 +4391,7 @@ export default function App() {
                   } else if (type === 'profile') {
                     setProfileNameDraft(settings.profileName || 'Zynova User');
                     setProfileHandleDraft(settings.profileHandle || '@zynova');
+                    setProfileAvatarDraft(settings.profileAvatar || '');
                     setSheet({ type: 'editProfile' });
                   } else {
                     setSheet({ type });
@@ -4374,6 +4487,7 @@ export default function App() {
           onOpenEditProfile={() => {
             setProfileNameDraft(settings.profileName || 'Zynova User');
             setProfileHandleDraft(settings.profileHandle || '@zynova');
+            setProfileAvatarDraft(settings.profileAvatar || '');
             setSheet({ type: 'editProfile' });
           }}
           onOpenPinSetup={() => {
@@ -4506,7 +4620,7 @@ export default function App() {
                 setNowPlayingOpen(true);
               }
             }}
-            className="absolute left-3 right-3 bottom-[74px] z-30"
+            className="absolute left-3 right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+74px)] z-30"
           >
             <div className="auv-glass-pill flex items-center gap-2.5 pl-1.5 pr-2 py-1.5 rounded-full">
               <button
@@ -4577,7 +4691,7 @@ export default function App() {
         )}
 
         {/* Floating Glass Bottom Navigation + Round Search Button */}
-        <div className="absolute left-3 right-3 bottom-3 z-30 flex items-center gap-2.5">
+        <div className="absolute left-3 right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] z-30 flex items-center gap-2.5">
           <nav
             aria-label="Navigasi utama"
             className="auv-glass-pill flex-1 grid grid-cols-4 p-1 rounded-full"
@@ -4730,8 +4844,74 @@ export default function App() {
           </Suspense>
         )}
 
+        {/* Full-Screen Dengar Bersama (Ruang) & Obrolan Umum View */}
+        {(sheet?.type === 'room' || sheet?.type === 'globalChat') && (
+          <div className="absolute inset-0 z-[92] h-full w-full flex flex-col bg-[#06080d] overflow-hidden page-enter">
+            <ListenRoomSheet
+              roomCode={roomCode}
+              initialTab={sheet.type === 'globalChat' ? 'globalChat' : 'room'}
+              onTabChange={(nextTab) => {
+                setSheet({ type: nextTab === 'globalChat' ? 'globalChat' : 'room' });
+              }}
+              onClose={() => setSheet(null)}
+              onChangeRoomCode={(next, opts) => {
+                const nextKey = (opts?.inviteKey || '').trim().slice(0, 64);
+                setRoomError(null);
+                setRoomInviteKey(nextKey);
+                setRoomSnapshot((prev) => (prev?.code === next ? prev : null));
+                setRoomCode(next);
+                lastRoomTrackSyncedIdRef.current = null;
+                listenRoomClient.join(next, settings.profileName || 'Pendengar Zynova', {
+                  ...opts,
+                  inviteKey: nextKey || undefined,
+                  avatar: settings.profileAvatar || authUser?.photoURL || undefined,
+                });
+              }}
+              snapshot={roomSnapshot}
+              connStatus={roomConnStatus}
+              roomError={roomError}
+              onClearRoomError={() => setRoomError(null)}
+              onUpdateRoomSettings={(patch) => listenRoomClient.updateSettings(patch)}
+              autoSync={roomAutoSync}
+              onToggleAutoSync={() => setRoomAutoSync((v) => !v)}
+              currentTrack={currentTrack}
+              isPlaying={isPlaying}
+              currentTime={currentTime}
+              profileName={settings.profileName || 'Pendengar Zynova'}
+              profileAvatar={settings.profileAvatar || authUser?.photoURL || undefined}
+              localTracks={tracks}
+              onFollowRoomTrack={handleFollowRoomTrack}
+              onToggleRoomPlayback={handleToggleRoomPlayback}
+              onSelectAndBroadcastTrack={handleSelectAndBroadcastTrack}
+              onBroadcastCurrentTrack={handleBroadcastCurrentTrack}
+              onSendMessage={(text, kind) => listenRoomClient.sendMessage(text, kind)}
+              onShareToGlobalChat={(sharePayload) => {
+                globalChatClient.connect(
+                  settings.profileName || 'Pendengar Zynova',
+                  settings.profileAvatar || authUser?.photoURL || undefined
+                );
+                void globalChatClient
+                  .sendMessage({
+                    kind: 'room_share',
+                    text: `Yuk gabung dengar bareng di "${sharePayload.roomName}"!`,
+                    roomShare: sharePayload,
+                  })
+                  .then((res) => {
+                    if (res.ok) {
+                      setSheet({ type: 'globalChat' });
+                      showToast('Undangan ruang dibagikan ke Obrolan Umum');
+                    } else {
+                      showToast(res.error || 'Gagal membagikan ruang');
+                    }
+                  });
+              }}
+              onToast={showToast}
+            />
+          </div>
+        )}
+
         {/* Shared Bottom Sheet Modal Host */}
-        {sheet && (
+        {sheet && sheet.type !== 'room' && sheet.type !== 'globalChat' && (
           <div
             onClick={() => setSheet(null)}
             className="absolute inset-0 z-[90] bg-black/70 backdrop-blur-sm flex items-end justify-center"
@@ -5488,31 +5668,7 @@ export default function App() {
                 </div>
               )}
 
-              {sheet.type === 'room' && (
-                <ListenRoomSheet
-                  roomCode={roomCode}
-                  onChangeRoomCode={(next) => {
-                    setRoomCode(next);
-                    lastRoomTrackSyncedIdRef.current = null;
-                    listenRoomClient.join(next, settings.profileName || 'Pendengar Zynova');
-                  }}
-                  snapshot={roomSnapshot}
-                  connStatus={roomConnStatus}
-                  autoSync={roomAutoSync}
-                  onToggleAutoSync={() => setRoomAutoSync((v) => !v)}
-                  currentTrack={currentTrack}
-                  isPlaying={isPlaying}
-                  currentTime={currentTime}
-                  profileName={settings.profileName || 'Pendengar Zynova'}
-                  localTracks={tracks}
-                  onFollowRoomTrack={handleFollowRoomTrack}
-                  onToggleRoomPlayback={handleToggleRoomPlayback}
-                  onSelectAndBroadcastTrack={handleSelectAndBroadcastTrack}
-                  onBroadcastCurrentTrack={handleBroadcastCurrentTrack}
-                  onSendMessage={(text, kind) => listenRoomClient.sendMessage(text, kind)}
-                  onToast={showToast}
-                />
-              )}
+
 
               {sheet.type === 'titik' && (() => {
                 const moodCounts = new Map<string, number>();
@@ -5616,9 +5772,18 @@ export default function App() {
               {sheet.type === 'profile' && (
                 <div className="space-y-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-[#1ed760]/18 border border-[#1ed760]/35 text-[#1ed760] flex items-center justify-center text-lg font-extrabold shrink-0">
-                      {(settings.profileName || 'Z').charAt(0).toUpperCase()}
-                    </div>
+                    {(settings.profileAvatar || authUser?.photoURL) ? (
+                      <img
+                        src={settings.profileAvatar || authUser?.photoURL || ''}
+                        alt={settings.profileName || 'Zynova User'}
+                        className="w-12 h-12 rounded-2xl object-cover border border-[#1ed760]/35 shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-2xl bg-[#1ed760]/18 border border-[#1ed760]/35 text-[#1ed760] flex items-center justify-center text-lg font-extrabold shrink-0">
+                        {(settings.profileName || 'Z').charAt(0).toUpperCase()}
+                      </div>
+                    )}
                     <div className="min-w-0 flex-1">
                       <h3 className="text-base font-extrabold text-[var(--text-primary)] truncate">
                         {settings.profileName || 'Zynova User'}
@@ -5633,29 +5798,106 @@ export default function App() {
                     onClick={() => {
                       setProfileNameDraft(settings.profileName || 'Zynova User');
                       setProfileHandleDraft(settings.profileHandle || '@zynova');
+                      setProfileAvatarDraft(settings.profileAvatar || '');
                       setSheet({ type: 'editProfile' });
                     }}
                     className="tap-press w-full py-2.5 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <UserPen className="w-4 h-4" />
-                    Edit Profil Lokal
+                    Edit Profil &amp; Foto
                   </button>
                 </div>
               )}
 
               {sheet.type === 'editProfile' && (
                 <div className="space-y-3">
+                  <input
+                    ref={avatarFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void compressImageFileToDataUrl(file, {
+                        size: 256,
+                        cropSquare: true,
+                        quality: 0.82,
+                      })
+                        .then((dataUrl) => {
+                          setProfileAvatarDraft(dataUrl);
+                          showToast('Foto dipilih — tekan Simpan Profil');
+                        })
+                        .catch((err) => {
+                          showToast(err instanceof Error ? err.message : 'Gagal memuat foto');
+                        })
+                        .finally(() => {
+                          if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+                        });
+                    }}
+                  />
                   <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-xl bg-[#1ed760]/18 text-[#1ed760] flex items-center justify-center shrink-0">
                       <UserPen className="w-4 h-4" />
                     </div>
                     <div>
                       <h3 className="text-base font-extrabold text-[var(--text-primary)]">
-                        Edit Profil Lokal
+                        Edit Profil &amp; Foto
                       </h3>
                       <p className="text-[11px] text-[var(--text-secondary)]">
-                        Disimpan aman hanya di perangkat kamu.
+                        Foto disimpan lokal &amp; aman di perangkat kamu.
                       </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                    <button
+                      type="button"
+                      onClick={() => avatarFileInputRef.current?.click()}
+                      className="tap-press relative w-16 h-16 rounded-full overflow-hidden shrink-0 border-2 border-[#1ed760]/50 cursor-pointer"
+                      aria-label="Pilih foto profil dari galeri"
+                    >
+                      {(profileAvatarDraft || authUser?.photoURL) ? (
+                        <img
+                          src={profileAvatarDraft || authUser?.photoURL || ''}
+                          alt="Foto profil"
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-br from-[#1ed760] to-[#0f766e] text-[#04180b] text-xl font-extrabold flex items-center justify-center">
+                          {(profileNameDraft || settings.profileName || 'Z').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <span className="absolute inset-x-0 bottom-0 h-5 bg-black/55 flex items-center justify-center">
+                        <Camera className="w-3 h-3 text-white" />
+                      </span>
+                    </button>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="text-xs font-bold text-[var(--text-primary)]">
+                        Foto Profil
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => avatarFileInputRef.current?.click()}
+                          className="tap-press inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-extrabold cursor-pointer"
+                        >
+                          <Camera className="w-3 h-3" />
+                          <span>Pilih dari Galeri</span>
+                        </button>
+                        {profileAvatarDraft && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileAvatarDraft('');
+                              showToast('Foto kustom dihapus');
+                            }}
+                            className="tap-press px-2.5 py-1.5 rounded-full bg-white/10 text-[var(--text-secondary)] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Hapus Foto
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className="space-y-2.5">
@@ -5665,7 +5907,6 @@ export default function App() {
                       </label>
                       <input
                         type="text"
-                        autoFocus
                         maxLength={32}
                         value={profileNameDraft}
                         onChange={(e) => setProfileNameDraft(e.target.value)}
@@ -5701,7 +5942,11 @@ export default function App() {
                         const cleanName = profileNameDraft.trim() || 'Zynova User';
                         let cleanHandle = profileHandleDraft.trim().replace(/\s+/g, '') || '@zynova';
                         if (!cleanHandle.startsWith('@')) cleanHandle = `@${cleanHandle}`;
-                        updateSettings({ profileName: cleanName, profileHandle: cleanHandle });
+                        updateSettings({
+                          profileName: cleanName,
+                          profileHandle: cleanHandle,
+                          profileAvatar: profileAvatarDraft,
+                        });
                         if (authUser && authUser.emailVerified) {
                           updateUserProfileInCloud(authUser, {
                             displayName: cleanName,
@@ -5709,7 +5954,7 @@ export default function App() {
                           }).catch(() => {});
                         }
                         setSheet(null);
-                        showToast(authUser ? 'Profil cloud & lokal diperbarui' : 'Profil lokal diperbarui');
+                        showToast(authUser ? 'Profil & foto diperbarui' : 'Profil lokal & foto diperbarui');
                       }}
                       className="tap-press py-3 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-bold cursor-pointer"
                     >
@@ -5925,6 +6170,8 @@ export default function App() {
                 volume: settings.volume,
                 volumeBoost: settings.volumeBoost ?? 100,
                 karaokeMode: Boolean(settings.karaokeMode),
+                fxBypass: Boolean(settings.fxBypass),
+                pbQuality: settings.pbQuality,
                 libraryCount: tracks.length,
                 offlineCount: offlineList.length,
                 playlistCount: playlists.length,

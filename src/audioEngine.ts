@@ -101,7 +101,15 @@ class AuvalysAudioEngine {
   private onErrorCb: ((trackId: string, failedUrl: string) => void) | null = null;
   private stuckWatchdogTimer: number | null = null;
   private stuckKickTimer: number | null = null;
+  private mediaErrorRetryTimer: number | null = null;
+  private stopFadePauseTimer: number | null = null;
+  private vinylBrakeTimer: number | null = null;
+  private hlsRecoverTimer: number | null = null;
   private clearingSrcDeck: 'A' | 'B' | null = null;
+  private visibilityListener: (() => void) | null = null;
+  private resumeCheckListener: (() => void) | null = null;
+  private connectionChangeTarget: EventTarget | null = null;
+  private connectionChangeListener: (() => void) | null = null;
 
   // Ambient Soundscape Mixer (Rain / Vinyl Crackle / Cafe)
   private ambientInitialized = false;
@@ -574,6 +582,25 @@ class AuvalysAudioEngine {
     }
   }
 
+  private clearTransientTimers(): void {
+    if (this.mediaErrorRetryTimer !== null) {
+      window.clearTimeout(this.mediaErrorRetryTimer);
+      this.mediaErrorRetryTimer = null;
+    }
+    if (this.stopFadePauseTimer !== null) {
+      window.clearTimeout(this.stopFadePauseTimer);
+      this.stopFadePauseTimer = null;
+    }
+    if (this.vinylBrakeTimer !== null) {
+      window.clearInterval(this.vinylBrakeTimer);
+      this.vinylBrakeTimer = null;
+    }
+    if (this.hlsRecoverTimer !== null) {
+      window.clearTimeout(this.hlsRecoverTimer);
+      this.hlsRecoverTimer = null;
+    }
+  }
+
   private bindBackgroundListeners(): void {
     if (this.bgListenersBound || typeof document === 'undefined' || typeof window === 'undefined') {
       return;
@@ -584,17 +611,76 @@ class AuvalysAudioEngine {
       if (!this.isRunning) return;
       this.attemptBackgroundResume();
     };
-
-    document.addEventListener('visibilitychange', () => {
+    const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         handleResumeCheck();
       } else if (this.isRunning && this.ctx && this.ctx.state === 'suspended') {
         // Proactively try resuming before Android fully throttles the WebView
         this.ctx.resume().catch(() => {});
       }
-    });
+    };
+    const handleNetworkRecover = () => {
+      if (!this.isRunning) return;
+      const activeHls = this.activeDeck === 'B' ? this.hlsB : this.hls;
+      if (activeHls) {
+        try {
+          const activeEl = this.getActiveMediaElement();
+          const resumeAt = activeEl && isFinite(activeEl.currentTime) ? activeEl.currentTime : -1;
+          activeHls.startLoad(resumeAt);
+        } catch {
+          // ignore
+        }
+      }
+      this.attemptBackgroundResume();
+    };
+
+    this.resumeCheckListener = handleResumeCheck;
+    this.visibilityListener = handleVisibility;
+    this.connectionChangeListener = handleNetworkRecover;
+
+    document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pageshow', handleResumeCheck);
     window.addEventListener('focus', handleResumeCheck);
+    window.addEventListener('online', handleNetworkRecover);
+
+    try {
+      const nav = navigator as Navigator & { connection?: EventTarget };
+      if (nav.connection && typeof nav.connection.addEventListener === 'function') {
+        this.connectionChangeTarget = nav.connection;
+        nav.connection.addEventListener('change', handleNetworkRecover);
+      }
+    } catch {
+      // ignore unsupported Network Information API
+    }
+  }
+
+  public destroy(): void {
+    this.stop();
+    this.clearTransientTimers();
+    this.destroyHlsFor('A');
+    this.destroyHlsFor('B');
+    if (this.bgListenersBound) {
+      try {
+        if (this.visibilityListener) {
+          document.removeEventListener('visibilitychange', this.visibilityListener);
+        }
+        if (this.resumeCheckListener) {
+          window.removeEventListener('pageshow', this.resumeCheckListener);
+          window.removeEventListener('focus', this.resumeCheckListener);
+        }
+        if (this.connectionChangeListener) {
+          window.removeEventListener('online', this.connectionChangeListener);
+          this.connectionChangeTarget?.removeEventListener('change', this.connectionChangeListener);
+        }
+      } catch {
+        // ignore
+      }
+      this.bgListenersBound = false;
+      this.visibilityListener = null;
+      this.resumeCheckListener = null;
+      this.connectionChangeListener = null;
+      this.connectionChangeTarget = null;
+    }
   }
 
   private attemptBackgroundResume(): void {
@@ -887,6 +973,9 @@ class AuvalysAudioEngine {
     // so volume isn't squared/halved down. Only scale element volume in CORS fallback mode.
     if (this.htmlAudio) {
       this.htmlAudio.volume = this.mediaSource ? 1.0 : Math.min(1, volNorm);
+    }
+    if (this.htmlAudioB) {
+      this.htmlAudioB.volume = this.mediaSourceB ? 1.0 : Math.min(1, volNorm);
     }
     if (this.remoteAudio) {
       this.remoteAudio.volume = Math.min(1, volNorm * Math.min(1.4, powerScale));
@@ -1419,7 +1508,11 @@ class AuvalysAudioEngine {
       }
       this.mediaErrorRetries++;
       const resumeAt = isFinite(el.currentTime) ? el.currentTime : 0;
-      window.setTimeout(() => {
+      if (this.mediaErrorRetryTimer !== null) {
+        window.clearTimeout(this.mediaErrorRetryTimer);
+      }
+      this.mediaErrorRetryTimer = window.setTimeout(() => {
+        this.mediaErrorRetryTimer = null;
         if (!this.isRunning || this.activeTrack?.id !== trackId) return;
         const activeHls = deck === 'B' ? this.hlsB : this.hls;
         if (activeHls) {
@@ -1536,8 +1629,11 @@ class AuvalysAudioEngine {
           highBufferWatchdogPeriod: 3,
           nudgeOffset: 0.2,
           nudgeMaxRetry: 8,
+          fragLoadingTimeOut: 15000,
+          manifestLoadingTimeOut: 10000,
+          levelLoadingTimeOut: 10000,
           fragLoadingMaxRetry: 4,
-          fragLoadingRetryDelay: 800,
+          fragLoadingRetryDelay: 600,
           manifestLoadingMaxRetry: 3,
           levelLoadingMaxRetry: 3,
           xhrSetup: (xhr, reqUrl) => {
@@ -1559,7 +1655,10 @@ class AuvalysAudioEngine {
             fatalRecoverCount++;
             if (fatalRecoverCount <= 2) {
               if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                window.setTimeout(() => {
+                if (this.hlsRecoverTimer !== null) window.clearTimeout(this.hlsRecoverTimer);
+                this.hlsRecoverTimer = window.setTimeout(() => {
+                  this.hlsRecoverTimer = null;
+                  if (!this.isRunning) return;
                   try { hls.startLoad(); } catch { /* ignore */ }
                 }, 500 * fatalRecoverCount);
                 return;
@@ -1915,6 +2014,7 @@ class AuvalysAudioEngine {
       window.clearTimeout(this.crossfadeTimer);
       this.crossfadeTimer = null;
     }
+    this.clearTransientTimers();
     this.preloadedTrackId = '';
 
     this.stopTimerOnly();
@@ -2111,6 +2211,7 @@ class AuvalysAudioEngine {
   public stop(): void {
     this.isRunning = false;
     this.clearStuckWatchdog();
+    this.clearTransientTimers();
     this.stopTimerOnly();
     const activeEl = this.getActiveMediaElement();
     if (this.htmlAudio && this.htmlAudio !== activeEl) this.htmlAudio.pause();
@@ -2124,7 +2225,8 @@ class AuvalysAudioEngine {
         const now = this.ctx.currentTime;
         this.masterGain.gain.cancelScheduledValues(now);
         this.masterGain.gain.linearRampToValueAtTime(0.001, now + 0.14);
-        window.setTimeout(() => {
+        this.stopFadePauseTimer = window.setTimeout(() => {
+          this.stopFadePauseTimer = null;
           if (!this.isRunning) {
             this.htmlAudio?.pause();
             this.htmlAudioB?.pause();
@@ -2224,9 +2326,13 @@ class AuvalysAudioEngine {
     );
 
     if (el) {
+      if (this.vinylBrakeTimer !== null) {
+        window.clearInterval(this.vinylBrakeTimer);
+        this.vinylBrakeTimer = null;
+      }
       let step = 0;
       const totalSteps = 12;
-      const timer = window.setInterval(() => {
+      this.vinylBrakeTimer = window.setInterval(() => {
         step++;
         if (step <= 7) {
           const r = Math.max(0.28, targetRate * (1 - step * 0.11));
@@ -2248,7 +2354,10 @@ class AuvalysAudioEngine {
           } catch {
             // ignore
           }
-          window.clearInterval(timer);
+          if (this.vinylBrakeTimer !== null) {
+            window.clearInterval(this.vinylBrakeTimer);
+            this.vinylBrakeTimer = null;
+          }
         }
       }, 65);
     }

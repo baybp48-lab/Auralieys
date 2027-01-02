@@ -34,6 +34,8 @@ interface AuralieysAiModalProps {
     volume: number;
     volumeBoost: number;
     karaokeMode: boolean;
+    fxBypass?: boolean;
+    pbQuality?: string;
     libraryCount: number;
     offlineCount: number;
     playlistCount: number;
@@ -43,10 +45,10 @@ interface AuralieysAiModalProps {
 }
 
 const STARTER_PROMPTS = [
+  'Kenapa suara musik patah-patah?',
   'Cara bikin suara bass nendang & kencang?',
-  'Jelaskan fitur lengkap Zynova',
   'Cara download lagu supaya bisa diputar offline?',
-  'Rekomendasi lagu buat main game / santai malam',
+  'Cara pakai Dengar Bersama & Obrolan Umum?',
 ];
 
 export function AuralieysAiModal({
@@ -284,7 +286,7 @@ export function AuralieysAiModal({
             className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
           >
             <div
-              className={`max-w-[86%] rounded-[20px] px-3.5 py-2.5 text-[13px] leading-relaxed ${
+              className={`max-w-[86%] rounded-[20px] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-line break-words ${
                 m.role === 'user'
                   ? 'bg-[#1ed760] text-[#041b0c] font-semibold rounded-br-md'
                   : m.isError

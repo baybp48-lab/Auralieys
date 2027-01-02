@@ -434,6 +434,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   autoCacheOffline: true,
   profileName: 'Zynova User',
   profileHandle: '@zynova',
+  profileAvatar: '',
   pinHash: '',
 };
 

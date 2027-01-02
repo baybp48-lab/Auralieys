@@ -233,6 +233,7 @@ export interface StudioSettings extends AudioFxSettings {
   autoCacheOffline?: boolean;
   profileName: string;
   profileHandle: string;
+  profileAvatar?: string;
   pinHash: string;
 }
 

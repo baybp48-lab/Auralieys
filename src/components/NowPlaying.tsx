@@ -1302,6 +1302,15 @@ export function NowPlaying({
     setHoldingCover(false);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const makeCoverHoldHandlers = useCallback(
     (onQuickTap?: () => void) => ({
       onPointerDown: (e: PointerEvent<HTMLElement>) => {

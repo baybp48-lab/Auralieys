@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Delete, Lock, ShieldCheck } from 'lucide-react';
 import { hashPin } from '../data';
 
@@ -13,6 +13,16 @@ export function LockScreen({ profileName, pinHash, onUnlock, onResetPin }: LockS
   const [digits, setDigits] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const clearTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const checkPin = async (next: string) => {
     const hashed = await hashPin(next);
@@ -22,7 +32,13 @@ export function LockScreen({ profileName, pinHash, onUnlock, onResetPin }: LockS
       onUnlock();
     } else {
       setError('PIN salah. Coba lagi.');
-      window.setTimeout(() => setDigits(''), 180);
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+      }
+      clearTimerRef.current = window.setTimeout(() => {
+        clearTimerRef.current = null;
+        setDigits('');
+      }, 180);
     }
   };
 

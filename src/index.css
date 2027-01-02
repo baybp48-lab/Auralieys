@@ -32,8 +32,8 @@
   --glass-bg: rgba(18, 18, 26, 0.38);
   --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.24);
   --text-primary: #f5f5f7;
-  --text-secondary: rgba(245, 245, 247, 0.64);
-  --text-muted: rgba(245, 245, 247, 0.42);
+  --text-secondary: rgba(245, 245, 247, 0.74);
+  --text-muted: rgba(245, 245, 247, 0.54);
 }
 
 .no-blur {
@@ -121,6 +121,13 @@ body,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* Lightweight surface for scrolling cards so Android WebView stays locked at 60/120fps */

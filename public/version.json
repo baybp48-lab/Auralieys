@@ -1,32 +1,40 @@
 {
-  "version": "2.4.0",
-  "versionCode": 240,
-  "releaseDate": "2027-01-01",
-  "title": "Audio Halus, Island iPhone, Update APK & Dengar Bersama Live",
-  "summary": "Pembaruan besar untuk kenyamanan audio di Android APK, tampilan Dynamic Island yang bisa diedit bebas, sistem update dalam aplikasi, dan ruang Dengar Bersama real-time.",
+  "version": "2.5.0",
+  "versionCode": 250,
+  "releaseDate": "2027-01-02",
+  "title": "Ruang & Obrolan Umum Estetik, Foto Profil & In-App Update",
+  "summary": "Dengar Bersama dan Obrolan Umum kini menyatu dengan tampilan kaca gelap yang lebih rapi, perbaikan bug pembuatan ruang baru, edit foto profil dari galeri, serta update APK langsung dari dalam aplikasi.",
+  "apkSizeLabel": "",
+  "changelog": {
+    "fixed": [
+      "Memperbaiki bug saat membuat ruang Dengar Bersama baru agar tidak tercampur dengan data ruang sebelumnya.",
+      "Menjaga konsistensi applicationId (com.zynova.studio), kenaikan versionCode otomatis, dan signing keystore agar APK baru bisa menimpa versi lama tanpa uninstall.",
+      "Menambahkan endpoint /api/app-version dengan fallback rilis GitHub agar cek pembaruan lebih stabil."
+    ],
+    "added": [
+      "Tab terpadu Ruang dan Obrolan Umum di bagian atas Dengar Bersama dengan desain kaca gelap yang estetik.",
+      "Fitur Edit Foto Profil memakai foto sendiri dari galeri (kompresi otomatis & ringan).",
+      "Undangan ruang lewat Link, Kode Ruang, dan Kode QR lengkap dengan Scan QR dan kontrol host (nama ruang, tampil di ruang aktif, izin kontrol musik, permintaan lagu).",
+      "Obrolan Umum real-time dengan indikator online, stiker, gambar, video, bagikan ruang, aturan obrolan, hapus otomatis, dan sistem bisukan akun.",
+      "Tampilan In-App Update dengan changelog 3 bagian (Diperbarui / Diperbaiki, Ditambahkan, Dihapus) dan tombol Update Sekarang."
+    ],
+    "removed": []
+  },
   "highlights": [
     {
       "tag": "Perbaikan",
-      "text": "Hilangkan patah-patah di awal lagu dengan buffer anti-klik dan pengurangan perpindahan stream mendadak."
-    },
-    {
-      "tag": "Peningkatan",
-      "text": "Pilihan kualitas audio (96k / 160k / 320k / Hi-Fi) dan Bypass Manual kini memiliki perbedaan jalur suara yang jelas."
-    },
-    {
-      "tag": "Peningkatan",
-      "text": "Dynamic Island bergaya iPhone dengan sampul lagu, bar visualizer animasi, progress bar, dan penuh opsi kustomisasi."
+      "text": "Bug pembuatan ruang baru diperbaiki dan versionCode/signing APK dibuat konsisten agar bisa update tanpa uninstall."
     },
     {
       "tag": "Fitur Baru",
-      "text": "Notifikasi pembaruan dan catatan rilis di dalam aplikasi Zynova, siap untuk update APK."
+      "text": "Tab terpadu Ruang & Obrolan Umum dengan desain kaca gelap estetik, stiker, media, dan moderasi otomatis."
     },
     {
       "tag": "Fitur Baru",
-      "text": "Dengar Bersama real-time dengan sinkronisasi lagu, daftar pendengar aktif, dan obrolan langsung."
+      "text": "Edit foto profil dari galeri, QR undangan/scan ruang, serta changelog terstruktur di In-App Update."
     }
   ],
   "apkUrl": "",
-  "releaseUrl": "",
+  "releaseUrl": "https://github.com/baybp48-lab/Auralieys/releases/latest",
   "forceUpdate": false
 }

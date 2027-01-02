@@ -103,12 +103,14 @@ public class DynamicIslandPlugin extends Plugin {
             Intent intent = new Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + ctx.getPackageName()));
-            if (act != null) {
-                act.startActivity(intent);
-            } else {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(intent);
-            }
+            try {
+                if (act != null) {
+                    act.startActivity(intent);
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                }
+            } catch (Exception ignored) { }
         }
         JSObject ret = new JSObject();
         ret.put("granted", hasOverlayPermission());
@@ -227,5 +229,13 @@ public class DynamicIslandPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (instance == this) {
+            instance = null;
+        }
+        super.handleOnDestroy();
     }
 }

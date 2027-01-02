@@ -59,9 +59,15 @@ jobs:
           fi
 
       - name: Install dependencies & build web bundle
+        env:
+          ZYNOVA_GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
+          BASE_CODE=$(node -p "const v = require('./public/version.json'); v.versionCode || 250;")
+          APP_VER=$(node -p "const v = require('./public/version.json'); v.version || '2.5.0';")
+          FINAL_CODE=$((BASE_CODE + ZYNOVA_GITHUB_RUN_NUMBER))
+          echo "Building Zynova v${APP_VER} (versionCode=${FINAL_CODE})"
           npm install --legacy-peer-deps
-          npm run build
+          VITE_APP_VERSION="$APP_VER" VITE_APP_VERSION_CODE="$FINAL_CODE" npm run build
 
       - name: Generate Android Capacitor Project & Build APK
         env:

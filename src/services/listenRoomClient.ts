@@ -4,6 +4,7 @@ import { getApiBaseUrl } from './apiConfig';
 export interface RoomMember {
   id: string;
   name: string;
+  avatar?: string;
   isHost: boolean;
   joinedAt: number;
 }
@@ -31,22 +32,83 @@ export interface RoomChatMessage {
   id: string;
   senderId: string;
   senderName: string;
+  senderAvatar?: string;
   text: string;
   kind: 'chat' | 'system' | 'reaction';
   createdAt: number;
 }
 
+export interface RoomSongRequest {
+  id: string;
+  track: RoomTrackSnapshot;
+  requestedById: string;
+  requestedByName: string;
+  createdAt: number;
+}
+
 export interface RoomSnapshot {
   code: string;
+  roomName?: string;
   hostId: string;
+  isPrivate?: boolean;
+  showInPublicLobby?: boolean;
+  allowEveryoneControl?: boolean;
+  allowMemberRequests?: boolean;
+  inviteKey?: string;
   members: RoomMember[];
   playback: RoomPlaybackState;
+  requests?: RoomSongRequest[];
   messages: RoomChatMessage[];
   serverTimeMs: number;
 }
 
+export interface PublicRoomSummary {
+  code: string;
+  roomName?: string;
+  memberCount: number;
+  hostName: string;
+  allowEveryoneControl?: boolean;
+  allowMemberRequests?: boolean;
+  track: {
+    id: string;
+    title: string;
+    artist: string;
+    cover: string;
+    isPlaying: boolean;
+  } | null;
+  updatedAtMs: number;
+}
+
+export interface RoomErrorEvent {
+  code: string;
+  message: string;
+  roomCode?: string;
+  mutedUntilMs?: number;
+  strikes?: number;
+}
+
+export interface RoomJoinOptions {
+  inviteKey?: string;
+  isPrivate?: boolean;
+  roomName?: string;
+  showInPublicLobby?: boolean;
+  allowEveryoneControl?: boolean;
+  allowMemberRequests?: boolean;
+  avatar?: string;
+}
+
+export interface RoomSettingsPatch {
+  roomName?: string;
+  isPrivate?: boolean;
+  showInPublicLobby?: boolean;
+  allowEveryoneControl?: boolean;
+  allowMemberRequests?: boolean;
+}
+
 type SnapshotListener = (snapshot: RoomSnapshot) => void;
 type StatusListener = (status: 'connecting' | 'connected' | 'fallback' | 'disconnected') => void;
+type ErrorListener = (err: RoomErrorEvent) => void;
+type LobbyListener = () => void;
 
 const MEMBER_ID_KEY = 'zynova_room_member_id_v1';
 
@@ -69,6 +131,26 @@ export function normalizeRoomCode(raw: string): string {
     .slice(0, 18);
 }
 
+export function parseRoomInviteInput(raw: string): { code: string; inviteKey: string } | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('room=')) {
+    try {
+      const normalized = /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://zynova-music.ai.studio/${trimmed.startsWith('?') ? trimmed : `?${trimmed}`}`;
+      const u = new URL(normalized);
+      const r = normalizeRoomCode(u.searchParams.get('room') || '');
+      const k = (u.searchParams.get('key') || '').trim().slice(0, 64);
+      if (r) return { code: r, inviteKey: k };
+    } catch {
+      // fall through
+    }
+  }
+  const clean = normalizeRoomCode(trimmed);
+  return clean ? { code: clean, inviteKey: '' } : null;
+}
+
 export function generateRandomRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
@@ -80,7 +162,6 @@ export function generateRandomRoomCode(): string {
 
 export function toRoomTrackSnapshot(track?: Track | null): RoomTrackSnapshot | null {
   if (!track) return null;
-  // Don't broadcast ephemeral blob URLs across devices
   const safeAudio =
     track.audioUrl && !track.audioUrl.startsWith('blob:') ? track.audioUrl : undefined;
   return {
@@ -103,7 +184,7 @@ export function computeLiveRoomPosition(pb: RoomPlaybackState, serverOffsetMs = 
   return Math.max(0, Math.min(pb.track.duration || 9999, (pb.positionSec || 0) + elapsed));
 }
 
-function buildWsRoomUrl(): string {
+export function buildWsRoomUrl(): string {
   const base = getApiBaseUrl();
   if (base && /^https?:\/\//i.test(base)) {
     return `${base.replace(/^http/i, 'ws').replace(/\/+$/, '')}/ws/rooms`;
@@ -128,12 +209,18 @@ export class ListenRoomClient {
   private pollTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private code = '';
+  private inviteKey = '';
+  private createOpts: RoomJoinOptions = {};
   private memberId = getOrCreateRoomMemberId();
   private memberName = 'Pendengar Zynova';
+  private memberAvatar = '';
   private active = false;
+  private joinSeq = 0;
   private reconnectAttempts = 0;
   private snapshotListeners = new Set<SnapshotListener>();
   private statusListeners = new Set<StatusListener>();
+  private errorListeners = new Set<ErrorListener>();
+  private lobbyListeners = new Set<LobbyListener>();
   private status: 'connecting' | 'connected' | 'fallback' | 'disconnected' = 'disconnected';
   public serverOffsetMs = 0;
 
@@ -152,6 +239,24 @@ export class ListenRoomClient {
     };
   }
 
+  public onError(cb: ErrorListener): () => void {
+    this.errorListeners.add(cb);
+    return () => {
+      this.errorListeners.delete(cb);
+    };
+  }
+
+  public onLobbyChange(cb: LobbyListener): () => void {
+    this.lobbyListeners.add(cb);
+    return () => {
+      this.lobbyListeners.delete(cb);
+    };
+  }
+
+  private emitError(err: RoomErrorEvent): void {
+    this.errorListeners.forEach((fn) => fn(err));
+  }
+
   private setStatus(next: 'connecting' | 'connected' | 'fallback' | 'disconnected'): void {
     if (this.status === next) return;
     this.status = next;
@@ -162,27 +267,55 @@ export class ListenRoomClient {
     if (typeof snap.serverTimeMs === 'number') {
       this.serverOffsetMs = snap.serverTimeMs - Date.now();
     }
+    if (snap.inviteKey) {
+      this.inviteKey = snap.inviteKey;
+    } else if (snap.isPrivate === false) {
+      this.inviteKey = '';
+    }
     this.snapshotListeners.forEach((fn) => fn(snap));
   }
 
-  public join(code: string, name: string): void {
+  public join(code: string, name: string, opts?: RoomJoinOptions): void {
     const cleanCode = normalizeRoomCode(code) || 'ZYNOVA-2027';
     const cleanName = (name || 'Pendengar Zynova').trim().slice(0, 32) || 'Pendengar Zynova';
-    if (this.active && this.code === cleanCode && this.memberName === cleanName) {
+    const cleanKey = (opts?.inviteKey || '').trim().slice(0, 64);
+    const cleanAvatar = (opts?.avatar || '').trim();
+    if (
+      this.active &&
+      this.code === cleanCode &&
+      this.memberName === cleanName &&
+      (!cleanKey || this.inviteKey === cleanKey) &&
+      (!cleanAvatar || this.memberAvatar === cleanAvatar) &&
+      !opts?.roomName &&
+      opts?.isPrivate === undefined &&
+      opts?.showInPublicLobby === undefined &&
+      opts?.allowEveryoneControl === undefined &&
+      opts?.allowMemberRequests === undefined
+    ) {
       return;
     }
     this.leave();
+    this.joinSeq += 1;
     this.active = true;
     this.code = cleanCode;
+    this.inviteKey = cleanKey;
+    this.createOpts = {
+      isPrivate: opts?.isPrivate,
+      roomName: opts?.roomName,
+      showInPublicLobby: opts?.showInPublicLobby,
+      allowEveryoneControl: opts?.allowEveryoneControl,
+      allowMemberRequests: opts?.allowMemberRequests,
+    };
     this.memberName = cleanName;
+    if (cleanAvatar) this.memberAvatar = cleanAvatar;
     this.reconnectAttempts = 0;
     this.setStatus('connecting');
     this.connectWs();
-    // Load initial snapshot quickly over HTTP so UI populates instantly even while WS handshakes
     void this.fetchRestSnapshot();
   }
 
   public leave(): void {
+    this.joinSeq += 1;
     this.active = false;
     this.code = '';
     if (this.reconnectTimer !== null) {
@@ -224,6 +357,13 @@ export class ListenRoomClient {
             code: this.code,
             memberId: this.memberId,
             name: this.memberName,
+            avatar: this.memberAvatar || undefined,
+            inviteKey: this.inviteKey || undefined,
+            isPrivate: this.createOpts.isPrivate,
+            roomName: this.createOpts.roomName,
+            showInPublicLobby: this.createOpts.showInPublicLobby,
+            allowEveryoneControl: this.createOpts.allowEveryoneControl,
+            allowMemberRequests: this.createOpts.allowMemberRequests,
           })
         );
       };
@@ -233,41 +373,52 @@ export class ListenRoomClient {
         try {
           const msg = JSON.parse(String(ev.data || '{}'));
           if (msg.type === 'snapshot' && msg.room) {
-            this.emitSnapshot(msg.room as RoomSnapshot);
+            const incoming = msg.room as RoomSnapshot;
+            if (normalizeRoomCode(incoming.code) !== this.code) return;
+            this.emitSnapshot(incoming);
+          } else if (msg.type === 'lobby_changed') {
+            this.lobbyListeners.forEach((fn) => fn());
+          } else if (msg.type === 'error') {
+            if (msg.roomCode && normalizeRoomCode(String(msg.roomCode)) !== this.code) return;
+            this.emitError({
+              code: String(msg.code || 'ERROR'),
+              message: String(msg.message || 'Gagal terhubung ke ruang'),
+              roomCode: typeof msg.roomCode === 'string' ? msg.roomCode : undefined,
+              mutedUntilMs: typeof msg.mutedUntilMs === 'number' ? msg.mutedUntilMs : undefined,
+              strikes: typeof msg.strikes === 'number' ? msg.strikes : undefined,
+            });
           }
         } catch {
-          // ignore malformed packet
+          // ignore
         }
       };
 
-      ws.onerror = () => {
+      const scheduleFallback = () => {
         if (!this.active || this.ws !== ws) return;
+        this.ws = null;
+        this.setStatus('fallback');
         this.startFallbackPolling();
-      };
-
-      ws.onclose = () => {
-        if (this.ws === ws) this.ws = null;
-        if (!this.active) return;
-        this.startFallbackPolling();
-        this.reconnectAttempts = Math.min(6, this.reconnectAttempts + 1);
-        const delayMs = Math.min(12000, 1500 * this.reconnectAttempts);
+        const delay = Math.min(12000, 1800 * Math.pow(1.6, this.reconnectAttempts++));
         if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
           if (this.active) this.connectWs();
-        }, delayMs);
+        }, delay);
       };
+
+      ws.onclose = scheduleFallback;
+      ws.onerror = scheduleFallback;
     } catch {
+      this.setStatus('fallback');
       this.startFallbackPolling();
     }
   }
 
   private startFallbackPolling(): void {
-    if (!this.active) return;
-    if (this.status !== 'connected') this.setStatus('fallback');
     if (this.pollTimer !== null) return;
+    void this.fetchRestSnapshot();
     this.pollTimer = window.setInterval(() => {
-      if (!this.active || !this.code) return;
-      void this.fetchRestSnapshot();
+      if (this.active) void this.fetchRestSnapshot();
     }, 3000);
   }
 
@@ -278,16 +429,167 @@ export class ListenRoomClient {
     }
   }
 
+  public async fetchPublicRooms(): Promise<PublicRoomSummary[]> {
+    try {
+      const res = await fetch(`${buildHttpRoomBase()}/public`, {
+        credentials: 'omit',
+        cache: 'no-store',
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data?.rooms) ? (data.rooms as PublicRoomSummary[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async updateSettings(patch: RoomSettingsPatch): Promise<boolean> {
+    if (!this.code) return false;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'updateSettings', ...patch }));
+      return true;
+    }
+    try {
+      const res = await fetch(`${buildHttpRoomBase()}/${encodeURIComponent(this.code)}/settings`, {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberId: this.memberId,
+          inviteKey: this.inviteKey || undefined,
+          ...patch,
+        }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (data?.room) this.emitSnapshot(data.room as RoomSnapshot);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async setPrivacy(isPrivate: boolean): Promise<boolean> {
+    return this.updateSettings({ isPrivate });
+  }
+
+  public async requestTrack(track: Track | RoomTrackSnapshot): Promise<boolean> {
+    if (!this.code) return false;
+    const trackSnap = 'synth' in track ? toRoomTrackSnapshot(track) : track;
+    if (!trackSnap) return false;
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: 'requestTrack',
+          code: this.code,
+          memberId: this.memberId,
+          name: this.memberName,
+          avatar: this.memberAvatar || undefined,
+          track: trackSnap,
+        })
+      );
+      return true;
+    }
+    try {
+      const res = await fetch(`${buildHttpRoomBase()}/${encodeURIComponent(this.code)}/requests`, {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          memberId: this.memberId,
+          name: this.memberName,
+          avatar: this.memberAvatar || undefined,
+          inviteKey: this.inviteKey || undefined,
+          track: trackSnap,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        this.emitError({
+          code: String(err?.code || 'REQUEST_FAILED'),
+          message: String(err?.error || 'Gagal mengirim permintaan lagu'),
+          roomCode: this.code,
+        });
+        return false;
+      }
+      const data = await res.json();
+      if (data?.room) this.emitSnapshot(data.room as RoomSnapshot);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async resolveRequest(reqId: string, action: 'accept' | 'reject'): Promise<boolean> {
+    if (!this.code || !reqId) return false;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: 'resolveRequest',
+          reqId,
+          action,
+          name: this.memberName,
+        })
+      );
+      return true;
+    }
+    try {
+      const res = await fetch(
+        `${buildHttpRoomBase()}/${encodeURIComponent(this.code)}/requests/${encodeURIComponent(reqId)}/resolve`,
+        {
+          method: 'POST',
+          credentials: 'omit',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            memberId: this.memberId,
+            name: this.memberName,
+            inviteKey: this.inviteKey || undefined,
+            action,
+          }),
+        }
+      );
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (data?.room) this.emitSnapshot(data.room as RoomSnapshot);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async fetchRestSnapshot(): Promise<void> {
     if (!this.code) return;
+    const seq = this.joinSeq;
+    const targetCode = this.code;
     try {
-      const url = `${buildHttpRoomBase()}/${encodeURIComponent(this.code)}?memberId=${encodeURIComponent(
-        this.memberId
-      )}&name=${encodeURIComponent(this.memberName)}`;
-      const res = await fetch(url, { credentials: 'omit' });
+      const params = new URLSearchParams({
+        memberId: this.memberId,
+        name: this.memberName,
+      });
+      if (this.inviteKey) params.set('key', this.inviteKey);
+      if (this.createOpts.isPrivate) params.set('isPrivate', '1');
+      if (this.createOpts.roomName) params.set('roomName', this.createOpts.roomName);
+      if (this.createOpts.showInPublicLobby === false) params.set('showInPublicLobby', '0');
+      if (this.createOpts.allowEveryoneControl === false) params.set('allowEveryoneControl', '0');
+      if (this.createOpts.allowMemberRequests === false) params.set('allowMemberRequests', '0');
+      const url = `${buildHttpRoomBase()}/${encodeURIComponent(targetCode)}?${params.toString()}`;
+      const res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+      if (seq !== this.joinSeq || !this.active || this.code !== targetCode) return;
+      if (res.status === 403) {
+        const errData = await res.json().catch(() => ({}));
+        if (seq !== this.joinSeq || !this.active || this.code !== targetCode) return;
+        this.emitError({
+          code: String(errData?.code || 'PRIVATE_ROOM'),
+          message: String(errData?.error || 'Ruang ini privat. Masuk menggunakan tautan undangan atau QR.'),
+          roomCode: targetCode,
+        });
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
-      if (data?.room && this.active) {
+      if (seq !== this.joinSeq || !this.active || this.code !== targetCode) return;
+      if (data?.room && normalizeRoomCode(String(data.room.code || '')) === targetCode) {
         this.emitSnapshot(data.room as RoomSnapshot);
       }
     } catch {
@@ -308,6 +610,8 @@ export class ListenRoomClient {
           code: this.code,
           memberId: this.memberId,
           name: this.memberName,
+          avatar: this.memberAvatar || undefined,
+          inviteKey: this.inviteKey || undefined,
           text: clean,
           kind,
         })
@@ -324,11 +628,25 @@ export class ListenRoomClient {
           id: msgId,
           memberId: this.memberId,
           name: this.memberName,
+          avatar: this.memberAvatar || undefined,
+          inviteKey: this.inviteKey || undefined,
           text: clean,
           kind,
         }),
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        if (err?.error) {
+          this.emitError({
+            code: String(err?.code || 'MODERATION'),
+            message: String(err.error),
+            roomCode: this.code,
+            mutedUntilMs: typeof err?.mutedUntilMs === 'number' ? err.mutedUntilMs : undefined,
+            strikes: typeof err?.strikes === 'number' ? err.strikes : undefined,
+          });
+        }
+        return false;
+      }
       const data = await res.json();
       if (data?.room) this.emitSnapshot(data.room as RoomSnapshot);
       return true;
@@ -356,6 +674,8 @@ export class ListenRoomClient {
           code: this.code,
           memberId: this.memberId,
           name: this.memberName,
+          avatar: this.memberAvatar || undefined,
+          inviteKey: this.inviteKey || undefined,
           track: trackSnap,
           isPlaying: Boolean(payload.isPlaying),
           positionSec: safePos,
@@ -372,12 +692,24 @@ export class ListenRoomClient {
         body: JSON.stringify({
           memberId: this.memberId,
           name: this.memberName,
+          avatar: this.memberAvatar || undefined,
+          inviteKey: this.inviteKey || undefined,
           track: trackSnap,
           isPlaying: Boolean(payload.isPlaying),
           positionSec: safePos,
         }),
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        if (err?.error) {
+          this.emitError({
+            code: String(err?.code || 'SYNC_DENIED'),
+            message: String(err.error),
+            roomCode: this.code,
+          });
+        }
+        return false;
+      }
       const data = await res.json();
       if (data?.room) this.emitSnapshot(data.room as RoomSnapshot);
       return true;
@@ -392,6 +724,14 @@ export class ListenRoomClient {
 
   public getCurrentCode(): string {
     return this.code;
+  }
+
+  public getInviteKey(): string {
+    return this.inviteKey;
+  }
+
+  public isCurrentRoom(code: string): boolean {
+    return this.active && this.code === normalizeRoomCode(code);
   }
 }
 

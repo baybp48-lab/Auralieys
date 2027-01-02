@@ -1,9 +1,8 @@
 import { User } from 'firebase/auth';
-import { HelpCircle, Settings, Headphones, ChevronRight, SlidersHorizontal, Radio, Infinity as InfinityIcon, Trophy, Timer, Bot, WifiOff } from 'lucide-react';
+import { HelpCircle, Settings, Headphones, ChevronRight, SlidersHorizontal, Radio, Infinity as InfinityIcon, Trophy, Timer, Bot, WifiOff, MessageCircle } from 'lucide-react';
 import { formatIndonesianDate, formatTime, PRESET_COVER_MAP } from '../data';
 import { PlayerState, StudioSettings, Track } from '../types';
 import { GoogleAuthCard } from './GoogleAuthCard';
-import { PWAInstallButton } from './PwaInstallKit';
 
 interface YouTabProps {
   tracks: Track[];
@@ -23,7 +22,7 @@ interface YouTabProps {
   onOpenAi: () => void;
   onOpenOffline: () => void;
   onPlayTrack: (trackId: string, source?: string) => void;
-  onOpenSheet: (type: 'help' | 'profile' | 'titik' | 'room' | 'quiz' | '2026' | 'history') => void;
+  onOpenSheet: (type: 'help' | 'profile' | 'titik' | 'room' | 'globalChat' | 'quiz' | '2026' | 'history') => void;
   onToast: (msg: string) => void;
 }
 
@@ -95,9 +94,9 @@ export function YouTab({
           onClick={() => onOpenSheet('profile')}
           className="tap-press w-full flex items-center gap-3 text-left mb-3 cursor-pointer"
         >
-          {authUser?.photoURL ? (
+          {(settings.profileAvatar || authUser?.photoURL) ? (
             <img
-              src={authUser.photoURL}
+              src={settings.profileAvatar || authUser?.photoURL || ''}
               alt={settings.profileName || 'Zynova User'}
               className="w-[52px] h-[52px] rounded-full object-cover shrink-0 border-2 border-[#1ed760]/45"
               referrerPolicy="no-referrer"
@@ -130,12 +129,11 @@ export function YouTab({
           />
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <PWAInstallButton />
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={onOpenAi}
-            className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-gradient-to-r from-[#1ed760] to-[#0ea5e9] text-[#041b0c] text-xs font-extrabold cursor-pointer whitespace-nowrap shadow-[0_6px_18px_rgba(30,215,96,0.28)]"
+            className="tap-press col-span-2 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-gradient-to-r from-[#1ed760] to-[#0ea5e9] text-[#041b0c] text-xs font-extrabold cursor-pointer whitespace-nowrap shadow-[0_6px_18px_rgba(30,215,96,0.28)]"
           >
             <Bot className="w-3.5 h-3.5" />
             <span>Zynova AI</span>
@@ -143,29 +141,29 @@ export function YouTab({
           <button
             type="button"
             onClick={onOpenOffline}
-            className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums"
+            className="tap-press inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums"
           >
-            <WifiOff className="w-3.5 h-3.5 text-[#1ed760]" />
+            <WifiOff className="w-3.5 h-3.5 text-[#1ed760] shrink-0" />
             <span>Offline ({offlineCount})</span>
           </button>
           <button
             type="button"
             onClick={() => onOpenSheet('quiz')}
-            className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1ed760]/18 border border-[#1ed760]/30 text-[#1ed760] text-xs font-bold cursor-pointer whitespace-nowrap"
+            className="tap-press inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full bg-[#1ed760]/18 border border-[#1ed760]/30 text-[#1ed760] text-xs font-bold cursor-pointer whitespace-nowrap"
           >
-            <Trophy className="w-3.5 h-3.5" />
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
             <span>Tebak Lagu</span>
           </button>
           <button
             type="button"
             onClick={onOpenFocusTimer}
-            className={`tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap border ${
+            className={`tap-press inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap border ${
               focusRemainingSec !== null && focusRemainingSec !== undefined
                 ? 'bg-violet-500/25 border-violet-400/50 text-violet-200'
                 : 'bg-[var(--bg-elevated)] border-transparent text-[var(--text-primary)]'
             }`}
           >
-            <Timer className="w-3.5 h-3.5" />
+            <Timer className="w-3.5 h-3.5 shrink-0" />
             <span className="tabular-nums">
               {focusRemainingSec !== null && focusRemainingSec !== undefined
                 ? `Fokus ${formatTime(focusRemainingSec)}`
@@ -174,19 +172,27 @@ export function YouTab({
           </button>
           <button
             type="button"
-            onClick={() => onOpenSheet('room')}
-            className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap"
+            onClick={() => onOpenSheet('titik')}
+            className="tap-press inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
-            <Radio className="w-3.5 h-3.5" />
+            <InfinityIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>Statistik</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenSheet('room')}
+            className="tap-press inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Radio className="w-3.5 h-3.5 shrink-0" />
             <span>Dengar Bersama</span>
           </button>
           <button
             type="button"
-            onClick={() => onOpenSheet('titik')}
-            className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap"
+            onClick={() => onOpenSheet('globalChat')}
+            className="tap-press inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full bg-sky-500/18 border border-sky-400/35 text-sky-300 text-xs font-bold cursor-pointer whitespace-nowrap"
           >
-            <InfinityIcon className="w-3.5 h-3.5" />
-            <span>Statistik</span>
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>Obrolan Umum</span>
           </button>
         </div>
       </div>
