@@ -260,41 +260,71 @@ function drawPipFrame(): void {
   const h = pipCanvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  // Dark obsidian backdrop
-  ctx.fillStyle = '#050507';
+  // Deep obsidian backdrop
+  ctx.fillStyle = '#030305';
   ctx.fillRect(0, 0, w, h);
 
-  // Glossy iPhone Dynamic Island pill
   const px = 14;
   const py = 14;
   const pw = w - 28;
   const ph = h - 28;
   const r = ph / 2;
+  const accent = pipState.coverColor || '#1ed760';
 
-  ctx.beginPath();
-  ctx.moveTo(px + r, py);
-  ctx.lineTo(px + pw - r, py);
-  ctx.arc(px + pw - r, py + r, r, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(px + r, py + ph);
-  ctx.arc(px + r, py + r, r, Math.PI / 2, (Math.PI * 3) / 2);
-  ctx.closePath();
+  const drawPillPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(px + r, py);
+    ctx.lineTo(px + pw - r, py);
+    ctx.arc(px + pw - r, py + r, r, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(px + r, py + ph);
+    ctx.arc(px + r, py + r, r, Math.PI / 2, (Math.PI * 3) / 2);
+    ctx.closePath();
+  };
 
+  // Glossy iPhone obsidian capsule
+  drawPillPath();
   const grad = ctx.createLinearGradient(px, py, px + pw, py + ph);
-  grad.addColorStop(0, '#141418');
-  grad.addColorStop(1, '#09090c');
+  grad.addColorStop(0, '#14151c');
+  grad.addColorStop(0.5, '#0b0c10');
+  grad.addColorStop(1, '#060609');
   ctx.fillStyle = grad;
   ctx.fill();
-  ctx.strokeStyle = pipState.isPlaying ? 'rgba(30,215,96,0.55)' : 'rgba(255,255,255,0.22)';
+
+  // Clip inside pill for ambient glow & top specular sheen
+  ctx.save();
+  drawPillPath();
+  ctx.clip();
+
+  const aura = ctx.createRadialGradient(px + r, py + r, 6, px + r, py + r, 120);
+  aura.addColorStop(0, `${accent}55`);
+  aura.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = aura;
+  ctx.fillRect(px, py, pw, ph);
+
+  const sheen = ctx.createLinearGradient(px, py, px, py + 24);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.18)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(px, py, pw, 24);
+  ctx.restore();
+
+  // Subtle glowing rim border
+  drawPillPath();
+  ctx.strokeStyle = pipState.isPlaying ? `${accent}99` : 'rgba(255,255,255,0.22)';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Album dot
+  // Album badge with ring glow
+  ctx.beginPath();
+  ctx.arc(px + r, py + r, 26, 0, Math.PI * 2);
+  ctx.fillStyle = `${accent}44`;
+  ctx.fill();
   ctx.beginPath();
   ctx.arc(px + r, py + r, 22, 0, Math.PI * 2);
-  ctx.fillStyle = pipState.coverColor || '#1ed760';
+  ctx.fillStyle = accent;
   ctx.fill();
   ctx.fillStyle = '#051b0c';
-  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.font = 'bold 21px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('♪', px + r, py + r + 1);
@@ -304,36 +334,50 @@ function drawPipFrame(): void {
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#ffffff';
   ctx.font = '700 22px system-ui, -apple-system, sans-serif';
-  const maxChars = 19;
+  const maxChars = 18;
   const displayTitle =
     pipState.title.length > maxChars ? `${pipState.title.slice(0, maxChars - 1)}…` : pipState.title;
-  ctx.fillText(displayTitle, px + r + 36, py + r - 4);
+  ctx.fillText(displayTitle, px + r + 38, py + r - 5);
 
-  ctx.fillStyle = 'rgba(255,255,255,0.62)';
+  ctx.fillStyle = 'rgba(255,255,255,0.68)';
   ctx.font = '500 15px system-ui, -apple-system, sans-serif';
   const displayArtist =
-    pipState.artist.length > 26 ? `${pipState.artist.slice(0, 25)}…` : pipState.artist;
-  ctx.fillText(displayArtist, px + r + 36, py + r + 18);
+    pipState.artist.length > 25 ? `${pipState.artist.slice(0, 24)}…` : pipState.artist;
+  ctx.fillText(displayArtist, px + r + 38, py + r + 17);
 
-  // Live animated waveform bars on the right
-  const barX = px + pw - 68;
-  const barBaseY = py + r + 14;
-  for (let i = 0; i < 4; i++) {
+  // Smooth rounded waveform bars on the right
+  const barX = px + pw - 74;
+  const barMidY = py + r;
+  for (let i = 0; i < 5; i++) {
     const wave = pipState.isPlaying
-      ? 0.28 + 0.72 * Math.abs(Math.sin(pipState.tick * 0.28 + i * 1.15))
-      : 0.22;
-    const bh = Math.max(6, Math.round(wave * 28));
-    ctx.fillStyle = pipState.isPlaying ? '#1ed760' : '#71717a';
-    ctx.fillRect(barX + i * 10, barBaseY - bh, 6, bh);
+      ? 0.3 + 0.7 * Math.abs(Math.sin(pipState.tick * 0.28 + i * 1.1))
+      : 0.24;
+    const bh = Math.max(8, Math.round(wave * 34));
+    const bx = barX + i * 10;
+    const by = barMidY - bh / 2;
+    ctx.fillStyle = pipState.isPlaying ? accent : 'rgba(255,255,255,0.4)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, 5, bh, 3);
+    ctx.fill();
   }
 
-  // Thin bottom progress line inside capsule
-  const trackX = px + r + 36;
-  const trackW = pw - (r + 36) - 82;
-  ctx.fillStyle = 'rgba(255,255,255,0.16)';
-  ctx.fillRect(trackX, py + ph - 12, trackW, 3);
-  ctx.fillStyle = '#1ed760';
-  ctx.fillRect(trackX, py + ph - 12, Math.max(2, trackW * Math.min(1, Math.max(0, pipState.progress))), 3);
+  // Sleek rounded progress bar + glowing thumb dot
+  const trackX = px + r + 38;
+  const trackW = pw - (r + 38) - 88;
+  const trackY = py + ph - 14;
+  const fillW = Math.max(4, trackW * Math.min(1, Math.max(0, pipState.progress)));
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.roundRect(trackX, trackY, trackW, 4, 2);
+  ctx.fill();
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.roundRect(trackX, trackY, fillW, 4, 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(trackX + fillW, trackY + 2, 4, 0, Math.PI * 2);
+  ctx.fill();
 
   pipState.tick++;
 }

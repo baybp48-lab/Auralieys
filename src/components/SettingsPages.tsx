@@ -2186,16 +2186,23 @@ export function SettingsPages({
         <Header title="Dynamic Island" subtitle="Desain iPhone · tampil di luar APK saat memutar lagu" />
         <div className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 pt-4 pb-36">
           <div className="w-full max-w-3xl mx-auto space-y-5">
-            {/* Interactive iPhone Status-Bar Live Preview */}
-            <div className="rounded-[28px] border border-white/12 bg-gradient-to-b from-[#171922] via-[#0d0e14] to-[#08090d] px-4 pt-3.5 pb-5 shadow-[0_22px_52px_rgba(0,0,0,0.5)]">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-400 px-2 mb-3">
-                <span className="tabular-nums">09:41</span>
-                <div className="inline-flex items-center gap-1 bg-white/8 border border-white/10 rounded-full p-0.5">
+            {/* Interactive iPhone 16 Pro Titanium Status-Bar Live Preview */}
+            <div className="relative overflow-hidden rounded-[32px] border border-white/14 bg-gradient-to-b from-[#171923] via-[#0c0d13] to-[#06070a] px-4 pt-3.5 pb-6 shadow-[0_24px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)]">
+              {/* Ambient cover glow behind the island */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 -top-10 -translate-x-1/2 w-[260px] h-[150px] rounded-full blur-[46px] opacity-38 transition-colors duration-500"
+                style={{ backgroundColor: accent }}
+              />
+              {/* Status bar */}
+              <div className="relative z-10 flex items-center justify-between text-[11px] font-bold text-zinc-200 px-2.5 mb-3">
+                <span className="tabular-nums tracking-tight">09:41</span>
+                <div className="inline-flex items-center gap-0.5 bg-white/[0.08] backdrop-blur-xl border border-white/12 rounded-full p-0.5">
                   <button
                     type="button"
                     onClick={() => setDiPreviewExpanded(false)}
                     className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-colors ${
-                      !diPreviewExpanded ? 'bg-white text-black' : 'text-zinc-300'
+                      !diPreviewExpanded ? 'bg-white text-black shadow-sm' : 'text-zinc-300'
                     }`}
                   >
                     Kapsul
@@ -2204,18 +2211,29 @@ export function SettingsPages({
                     type="button"
                     onClick={() => setDiPreviewExpanded(true)}
                     className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-colors ${
-                      diPreviewExpanded ? 'bg-white text-black' : 'text-zinc-300'
+                      diPreviewExpanded ? 'bg-white text-black shadow-sm' : 'text-zinc-300'
                     }`}
                   >
                     Kartu
                   </button>
                 </div>
-                <span>5G</span>
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-zinc-200">
+                  <span className="inline-flex items-end gap-[1.5px] h-2.5" aria-hidden="true">
+                    <span className="w-[2px] h-[4px] rounded-full bg-white/90" />
+                    <span className="w-[2px] h-[6px] rounded-full bg-white/90" />
+                    <span className="w-[2px] h-[8px] rounded-full bg-white/90" />
+                    <span className="w-[2px] h-[10px] rounded-full bg-white" />
+                  </span>
+                  <span>5G</span>
+                  <span className="w-[18px] h-[9px] rounded-[3px] border border-white/55 p-[1px] inline-flex items-center">
+                    <span className="w-3/4 h-full rounded-[1.5px] bg-[#1ed760]" />
+                  </span>
+                </div>
               </div>
 
               <div
-                className="flex flex-col items-center transition-all duration-200"
-                style={{ paddingTop: Math.min(24, Math.max(0, Math.round(offsetY * 0.35))) }}
+                className="relative z-10 flex flex-col items-center transition-[padding] duration-200"
+                style={{ paddingTop: Math.min(22, Math.max(2, Math.round(offsetY * 0.35))) }}
               >
                 <div
                   role="button"
@@ -2228,42 +2246,73 @@ export function SettingsPages({
                     background: previewBg,
                     opacity: opacityPct / 100,
                     borderColor: borderCol,
-                    boxShadow: glowShadow,
+                    boxShadow:
+                      settings.diGlow === 'Mati'
+                        ? '0 18px 40px rgba(0,0,0,0.68), inset 0 1px 0 rgba(255,255,255,0.22)'
+                        : `${glowShadow}, inset 0 1px 0 rgba(255,255,255,0.26)`,
                     borderWidth: settings.diGlow === 'Cerah' ? 1.5 : 1,
-                    backdropFilter: settings.diGlass === 'Bening' ? 'blur(14px)' : 'blur(26px)',
+                    backdropFilter: settings.diGlass === 'Bening' ? 'blur(18px) saturate(190%)' : 'blur(28px) saturate(200%)',
                   }}
-                  className={`cursor-pointer border transition-all duration-300 ${
+                  className={`relative overflow-hidden cursor-pointer border transition-all duration-300 ${
                     diPreviewExpanded
                       ? `${
-                          settings.diCardMode === 'Ringkas' ? 'w-[280px]' : 'w-full max-w-[320px]'
-                        } rounded-[28px] p-4`
-                      : `${widthCls} rounded-full px-3 py-2`
+                          settings.diCardMode === 'Ringkas' ? 'w-[286px]' : 'w-full max-w-[332px]'
+                        } rounded-[32px] p-4`
+                      : `${widthCls} rounded-full px-2.5 py-1.5`
                   }`}
                 >
+                  {/* Specular glass top sheen */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-4 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/45 to-transparent"
+                  />
+                  {/* Soft accent mesh inside expanded card */}
+                  {diPreviewExpanded && !isLight && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-12 -left-10 w-44 h-44 rounded-full blur-[42px] opacity-30"
+                      style={{ backgroundColor: accent }}
+                    />
+                  )}
+
                   {!diPreviewExpanded ? (
-                    <div className="flex items-center gap-2.5">
+                    <div className="relative z-10 flex items-center gap-2.5">
                       {currentTrack?.cover ? (
-                        <img
-                          src={currentTrack.cover}
-                          alt={currentTrack.title}
-                          referrerPolicy="no-referrer"
-                          className={`w-6 h-6 object-cover shrink-0 ${
-                            settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-md'
+                        <div
+                          className={`relative shrink-0 p-[1.5px] ${
+                            settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-[9px]'
                           }`}
-                        />
+                          style={{
+                            background: `linear-gradient(135deg, ${accent}, rgba(255,255,255,0.25))`,
+                            boxShadow: `0 0 10px ${accent}55`,
+                          }}
+                        >
+                          <img
+                            src={currentTrack.cover}
+                            alt={currentTrack.title}
+                            referrerPolicy="no-referrer"
+                            className={`w-[26px] h-[26px] object-cover block ${
+                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-[7.5px]'
+                            }`}
+                          />
+                        </div>
                       ) : (
                         <span
-                          className={`w-6 h-6 flex items-center justify-center shrink-0 ${
-                            settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-md'
+                          className={`w-[28px] h-[28px] flex items-center justify-center shrink-0 shadow-sm ${
+                            settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-[8px]'
                           }`}
-                          style={{ backgroundColor: `${accent}33`, color: accent }}
+                          style={{
+                            background: `linear-gradient(135deg, ${accent}55, ${accent}22)`,
+                            color: accent,
+                            boxShadow: `0 0 10px ${accent}40`,
+                          }}
                         >
                           <Music2 className="w-3.5 h-3.5" />
                         </span>
                       )}
                       <div className="min-w-0 flex-1">
                         <div
-                          className={`text-[12px] font-bold truncate leading-tight ${
+                          className={`text-[12px] font-bold truncate leading-tight tracking-tight ${
                             isLight ? 'text-zinc-900' : 'text-white'
                           }`}
                         >
@@ -2275,7 +2324,7 @@ export function SettingsPages({
                         </div>
                         {settings.diSize === 'Lebar' && (
                           <div
-                            className={`text-[9.5px] truncate leading-tight ${
+                            className={`text-[9.5px] truncate leading-tight mt-[1px] ${
                               isLight ? 'text-zinc-600' : 'text-zinc-400'
                             }`}
                           >
@@ -2284,18 +2333,20 @@ export function SettingsPages({
                         )}
                       </div>
                       {showBars && (
-                        <div className="flex items-center gap-[2.5px] h-4 shrink-0">
-                          {[0.45, 0.95, 0.65, 1, 0.5].map((h, i) => (
+                        <div className="flex items-center gap-[2.5px] h-4 pr-1 shrink-0">
+                          {[0.55, 1, 0.72, 0.92, 0.48].map((h, i) => (
                             <span
                               key={i}
-                              className="w-[3px] rounded-full transition-all"
+                              className={`w-[2.5px] rounded-full ${isPlaying ? 'di-bar-wave' : ''}`}
                               style={{
-                                height: `${Math.round((isPlaying ? h : 0.28) * 14)}px`,
+                                height: `${Math.round((isPlaying ? h : 0.3) * 15)}px`,
+                                animationDelay: `${i * 0.12}s`,
                                 backgroundColor: isPlaying
                                   ? accent
                                   : isLight
-                                  ? 'rgba(0,0,0,0.3)'
-                                  : 'rgba(255,255,255,0.35)',
+                                  ? 'rgba(0,0,0,0.28)'
+                                  : 'rgba(255,255,255,0.34)',
+                                boxShadow: isPlaying ? `0 0 6px ${accent}99` : 'none',
                               }}
                             />
                           ))}
@@ -2303,30 +2354,43 @@ export function SettingsPages({
                       )}
                     </div>
                   ) : (
-                    <div className="space-y-3">
+                    <div className="relative z-10 space-y-3.5">
                       <div className="flex items-center gap-3">
                         {currentTrack?.cover ? (
-                          <img
-                            src={currentTrack.cover}
-                            alt={currentTrack.title}
-                            referrerPolicy="no-referrer"
-                            className={`w-12 h-12 object-cover shrink-0 shadow-md ${
-                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-xl'
+                          <div
+                            className={`shrink-0 p-[1.5px] shadow-xl ${
+                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-[15px]'
                             }`}
-                          />
+                            style={{
+                              background: `linear-gradient(135deg, ${accent}cc, rgba(255,255,255,0.22))`,
+                              boxShadow: `0 8px 20px ${accent}38`,
+                            }}
+                          >
+                            <img
+                              src={currentTrack.cover}
+                              alt={currentTrack.title}
+                              referrerPolicy="no-referrer"
+                              className={`w-[50px] h-[50px] object-cover block ${
+                                settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-[13.5px]'
+                              }`}
+                            />
+                          </div>
                         ) : (
                           <span
-                            className={`w-12 h-12 flex items-center justify-center shrink-0 ${
-                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-xl'
+                            className={`w-[52px] h-[52px] flex items-center justify-center shrink-0 shadow-lg ${
+                              settings.diCoverShape === 'Lingkaran' ? 'rounded-full' : 'rounded-[14px]'
                             }`}
-                            style={{ backgroundColor: `${accent}30`, color: accent }}
+                            style={{
+                              background: `linear-gradient(135deg, ${accent}48, ${accent}1a)`,
+                              color: accent,
+                            }}
                           >
-                            <Music2 className="w-5 h-5" />
+                            <Music2 className="w-6 h-6" />
                           </span>
                         )}
                         <div className="min-w-0 flex-1">
                           <div
-                            className={`text-[14px] font-bold truncate leading-tight ${
+                            className={`text-[14.5px] font-extrabold truncate leading-tight tracking-tight ${
                               isLight ? 'text-zinc-900' : 'text-white'
                             }`}
                           >
@@ -2334,48 +2398,75 @@ export function SettingsPages({
                           </div>
                           <div
                             className={`text-[11.5px] truncate mt-0.5 ${
-                              isLight ? 'text-zinc-600' : 'text-zinc-400'
+                              isLight ? 'text-zinc-600' : 'text-zinc-300/80'
                             }`}
                           >
                             {currentTrack?.artist || 'Siap memutar'}
                           </div>
                         </div>
-                        <span
-                          className="px-2.5 py-1 rounded-full text-[10.5px] font-bold shrink-0"
-                          style={{ backgroundColor: accent, color: '#06130b' }}
-                        >
-                          Buka
-                        </span>
+                        {showBars ? (
+                          <div className="flex items-center gap-[2.5px] h-5 shrink-0 pr-0.5">
+                            {[0.5, 1, 0.7, 0.9, 0.45].map((h, i) => (
+                              <span
+                                key={i}
+                                className={`w-[3px] rounded-full ${isPlaying ? 'di-bar-wave' : ''}`}
+                                style={{
+                                  height: `${Math.round((isPlaying ? h : 0.28) * 18)}px`,
+                                  animationDelay: `${i * 0.11}s`,
+                                  backgroundColor: isPlaying ? accent : isLight ? 'rgba(0,0,0,0.3)' : 'rgba(255,255,255,0.38)',
+                                  boxShadow: isPlaying ? `0 0 8px ${accent}88` : 'none',
+                                }}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          <span
+                            className="px-2.5 py-1 rounded-full text-[10px] font-extrabold shrink-0"
+                            style={{ backgroundColor: accent, color: '#06130b' }}
+                          >
+                            Buka
+                          </span>
+                        )}
                       </div>
 
                       {showProgress && settings.diCardMode !== 'Ringkas' && (
                         <div className="flex items-center gap-2 text-[10px] font-mono tabular-nums">
                           <span className={isLight ? 'text-zinc-600' : 'text-zinc-400'}>1:14</span>
                           <div
-                            className={`flex-1 h-1 rounded-full overflow-hidden ${
-                              isLight ? 'bg-black/15' : 'bg-white/20'
+                            className={`relative flex-1 h-[4.5px] rounded-full overflow-visible ${
+                              isLight ? 'bg-black/15' : 'bg-white/18'
                             }`}
                           >
                             <div
-                              className="h-full rounded-full w-[42%]"
-                              style={{ backgroundColor: accent }}
-                            />
+                              className="h-full rounded-full w-[42%] relative"
+                              style={{ backgroundColor: accent, boxShadow: `0 0 10px ${accent}80` }}
+                            >
+                              <span
+                                className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-md"
+                              />
+                            </div>
                           </div>
                           <span className={isLight ? 'text-zinc-600' : 'text-zinc-400'}>-2:04</span>
                         </div>
                       )}
 
-                      <div className="flex items-center justify-center gap-3">
+                      <div className="flex items-center justify-center gap-4 pt-0.5">
                         <span
-                          className={`w-9 h-9 rounded-full flex items-center justify-center ${
-                            isLight ? 'bg-black/10 text-zinc-900' : 'bg-white/12 text-white'
+                          className={`w-9 h-9 rounded-full flex items-center justify-center border ${
+                            isLight
+                              ? 'bg-black/8 border-black/10 text-zinc-900'
+                              : 'bg-white/10 border-white/12 text-white'
                           }`}
                         >
                           <SkipBack className="w-4 h-4 fill-current" />
                         </span>
                         <span
-                          className="w-11 h-11 rounded-full flex items-center justify-center shadow-lg"
-                          style={{ backgroundColor: accent, color: '#06130b' }}
+                          className="w-12 h-12 rounded-full flex items-center justify-center shadow-xl"
+                          style={{
+                            backgroundColor: accent,
+                            color: '#06130b',
+                            boxShadow: `0 6px 22px ${accent}60`,
+                          }}
                         >
                           {isPlaying ? (
                             <Pause className="w-5 h-5 fill-current" />
@@ -2384,8 +2475,10 @@ export function SettingsPages({
                           )}
                         </span>
                         <span
-                          className={`w-9 h-9 rounded-full flex items-center justify-center ${
-                            isLight ? 'bg-black/10 text-zinc-900' : 'bg-white/12 text-white'
+                          className={`w-9 h-9 rounded-full flex items-center justify-center border ${
+                            isLight
+                              ? 'bg-black/8 border-black/10 text-zinc-900'
+                              : 'bg-white/10 border-white/12 text-white'
                           }`}
                         >
                           <SkipForward className="w-4 h-4 fill-current" />
@@ -2396,7 +2489,7 @@ export function SettingsPages({
                 </div>
               </div>
 
-              <p className="text-[11px] text-zinc-400 text-center mt-4">
+              <p className="relative z-10 text-[11px] text-zinc-400 text-center mt-4">
                 Ketuk pratinjau untuk berganti mode · perubahan langsung tersinkron ke APK
               </p>
             </div>
@@ -3206,7 +3299,7 @@ export function SettingsPages({
     }
 
     return (
-      <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
+      <section className="absolute inset-0 z-[24] flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 20% 0%, #1ed760, transparent 56%), radial-gradient(circle at 80% 10%, #8b5cf6, transparent 56%)" />
         <div className="relative z-10 flex items-center gap-2 px-4 py-3 border-b border-[var(--border-glass)] auv-glass-bar shrink-0">
           <button

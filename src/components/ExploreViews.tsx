@@ -215,13 +215,13 @@ export function ExploreMoodsGenresView({
   onSelectQuery: (query: string) => void;
 }) {
   return (
-    <section className="absolute inset-0 z-50 flex flex-col bg-[var(--bg-main)] overflow-hidden">
+    <section className="absolute inset-0 z-[26] flex flex-col bg-[var(--bg-main)] overflow-hidden">
       <ExploreHeader
         title="Suasana dan aliran"
         subtitle="Pilih mood atau genre favoritmu"
         onBack={onBack}
       />
-      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-36 space-y-6">
+      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-40 space-y-6">
         <div className="space-y-2.5">
           <h3 className="text-[14px] font-extrabold text-[var(--text-primary)] px-0.5">
             Mood &amp; momen
@@ -342,13 +342,13 @@ export function ExploreChartsView({
   }, [currentList, allKnownTracks]);
 
   return (
-    <section className="absolute inset-0 z-50 flex flex-col bg-[var(--bg-main)] overflow-hidden">
+    <section className="absolute inset-0 z-[26] flex flex-col bg-[var(--bg-main)] overflow-hidden">
       <ExploreHeader
         title="Tangga lagu"
         subtitle="Lagu & artis paling populer"
         onBack={onBack}
       />
-      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-36 space-y-6">
+      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-40 space-y-6">
         {/* Tangga lagu video / Top Charts horizontal scroll */}
         <div className="space-y-2.5">
           <h3 className="text-[14px] font-extrabold text-[var(--text-primary)] px-0.5">
@@ -492,15 +492,46 @@ export function ExploreNewReleasesView({
       try {
         const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
         if (!isOnline) {
-          if (active) setReleases(allKnownTracks.slice(0, 18));
+          if (active) setReleases(allKnownTracks.slice(0, 36));
           return;
         }
-        const results = await searchOnlineSongs('lagu rilis baru indonesia 2026', 18);
+        const [indoRes, globalRes, viralRes, ytRes] = await Promise.allSettled([
+          searchOnlineSongs('lagu baru indonesia 2026', 20),
+          searchOnlineSongs('new music friday 2026', 20),
+          searchOnlineSongs('lagu viral terbaru 2026 2027', 20),
+          searchYouTubeMusic('lagu rilis baru indonesia terbaru', 16),
+        ]);
+
+        const seen = new Set<string>();
+        const merged: Track[] = [];
+        const addUnique = (list: Track[]) => {
+          for (const tr of list) {
+            const key = `${(tr.title || '').trim().toLowerCase()}::${(tr.artist || '').trim().toLowerCase()}`;
+            if (!tr.title || seen.has(key)) continue;
+            seen.add(key);
+            merged.push(tr);
+          }
+        };
+
+        if (indoRes.status === 'fulfilled') addUnique(indoRes.value);
+        if (viralRes.status === 'fulfilled') addUnique(viralRes.value);
+        if (globalRes.status === 'fulfilled') addUnique(globalRes.value);
+        if (ytRes.status === 'fulfilled') addUnique(ytRes.value);
+
+        if (merged.length < 30) {
+          try {
+            const extra = await searchOnlineSongs('top new pop hits', 24);
+            addUnique(extra);
+          } catch {
+            // keep collected tracks
+          }
+        }
+
         if (active) {
-          setReleases(results.length > 0 ? results : allKnownTracks.slice(0, 18));
+          setReleases(merged.length > 0 ? merged.slice(0, 42) : allKnownTracks.slice(0, 36));
         }
       } catch {
-        if (active) setReleases(allKnownTracks.slice(0, 18));
+        if (active) setReleases(allKnownTracks.slice(0, 36));
       } finally {
         if (active) setLoading(false);
       }
@@ -512,13 +543,17 @@ export function ExploreNewReleasesView({
   }, [allKnownTracks]);
 
   return (
-    <section className="absolute inset-0 z-50 flex flex-col bg-[var(--bg-main)] overflow-hidden">
+    <section className="absolute inset-0 z-[26] flex flex-col bg-[var(--bg-main)] overflow-hidden">
       <ExploreHeader
         title="Rilis baru"
-        subtitle="Lagu & album terbaru siap diputar"
+        subtitle={
+          releases.length > 0
+            ? `${releases.length} lagu & rilis terbaru siap diputar`
+            : 'Lagu & album terbaru siap diputar'
+        }
         onBack={onBack}
       />
-      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-36">
+      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-4 pb-40">
         {loading && releases.length === 0 ? (
           <div className="auv-card rounded-[20px] p-8 flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
             <Loader2 className="w-4 h-4 text-purple-400 animate-spin" />
@@ -644,7 +679,7 @@ export function ExploreHistoryView({
   };
 
   return (
-    <section className="absolute inset-0 z-50 flex flex-col bg-[var(--bg-main)] overflow-hidden">
+    <section className="absolute inset-0 z-[26] flex flex-col bg-[var(--bg-main)] overflow-hidden">
       <ExploreHeader
         title="Riwayat"
         subtitle="Yang sudah kamu dengar"
@@ -703,7 +738,7 @@ export function ExploreHistoryView({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-1 pb-36 space-y-5">
+      <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-1 pb-40 space-y-5">
         {groups.length === 0 ? (
           <div className="auv-card rounded-[22px] p-8 text-center space-y-2 mt-4">
             <Clock className="w-8 h-8 text-blue-400 mx-auto" />

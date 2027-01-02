@@ -708,15 +708,15 @@ export default function App() {
     const glassBg =
       settings.theme === 'dark'
         ? settings.appGlass === 'Pekat'
-          ? 'rgba(12, 12, 16, 0.72)'
+          ? 'rgba(12, 12, 16, 0.74)'
           : settings.appGlass === 'Bening'
-          ? 'rgba(20, 20, 28, 0.18)'
-          : 'rgba(20, 20, 28, 0.30)'
+          ? 'rgba(18, 18, 26, 0.22)'
+          : 'rgba(18, 18, 26, 0.38)'
         : settings.appGlass === 'Pekat'
-        ? 'rgba(255, 255, 255, 0.82)'
+        ? 'rgba(255, 255, 255, 0.84)'
         : settings.appGlass === 'Bening'
         ? 'rgba(255, 255, 255, 0.28)'
-        : 'rgba(255, 255, 255, 0.42)';
+        : 'rgba(255, 255, 255, 0.46)';
     root.style.setProperty('--glass-bg', glassBg);
   }, [
     settings.theme,
