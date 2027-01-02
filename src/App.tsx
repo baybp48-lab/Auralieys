@@ -112,7 +112,8 @@ import {
   resolveZynovaShareRef,
 } from './services/playlistShare';
 import { type DjExportFormat, exportPlaylistForDj } from './services/djExport';
-import { isFullAudioUrl, isPreviewAudioUrl, isSameOriginStreamUrl, normalizeFullStreamUrl } from './services/apiConfig';
+import { recordPlayHistory } from './services/playHistory';
+import { isFullAudioUrl, isPreviewAudioUrl, isSameOriginStreamUrl, normalizeFullStreamUrl, resolveStreamUrl } from './services/apiConfig';
 import {
   clearLibraryOverflow,
   loadLibraryPlaylistsOverflow,
@@ -707,15 +708,15 @@ export default function App() {
     const glassBg =
       settings.theme === 'dark'
         ? settings.appGlass === 'Pekat'
-          ? 'rgba(12, 12, 16, 0.9)'
+          ? 'rgba(12, 12, 16, 0.72)'
           : settings.appGlass === 'Bening'
-          ? 'rgba(18, 18, 24, 0.42)'
-          : 'rgba(18, 18, 22, 0.66)'
+          ? 'rgba(20, 20, 28, 0.18)'
+          : 'rgba(20, 20, 28, 0.30)'
         : settings.appGlass === 'Pekat'
-        ? 'rgba(255, 255, 255, 0.95)'
+        ? 'rgba(255, 255, 255, 0.82)'
         : settings.appGlass === 'Bening'
-        ? 'rgba(255, 255, 255, 0.56)'
-        : 'rgba(255, 255, 255, 0.78)';
+        ? 'rgba(255, 255, 255, 0.28)'
+        : 'rgba(255, 255, 255, 0.42)';
     root.style.setProperty('--glass-bg', glassBg);
   }, [
     settings.theme,
@@ -960,6 +961,7 @@ export default function App() {
 
   const recordRecentTrack = useCallback((tr: Track) => {
     setRecentTracks((prev) => [tr, ...prev.filter((x) => x.id !== tr.id)].slice(0, 24));
+    recordPlayHistory(tr);
   }, []);
 
   const applyFullAudioToTrack = useCallback(
@@ -2913,8 +2915,17 @@ export default function App() {
       isRemoteRoomSyncRef.current = true;
       lastRoomTrackSyncedIdRef.current = rt.id;
       const existing = allKnownTracks.find((t) => t.id === rt.id);
+      const rawUrl = existing?.audioUrl || rt.audioUrl || '';
+      const normalizedRaw = rawUrl ? normalizeFullStreamUrl(rawUrl) || rawUrl : '';
+      const resolvedUrl = normalizedRaw ? resolveStreamUrl(normalizedRaw) : undefined;
       const trackToPlay: Track = existing
-        ? { ...existing, audioUrl: existing.audioUrl || rt.audioUrl }
+        ? {
+            ...existing,
+            audioUrl: resolvedUrl || existing.audioUrl,
+            fullResolved: resolvedUrl
+              ? !isPreviewAudioUrl(resolvedUrl) && isFullAudioUrl(resolvedUrl)
+              : existing.fullResolved,
+          }
         : {
             id: rt.id,
             title: rt.title,
@@ -2928,8 +2939,10 @@ export default function App() {
             tag: 'campur',
             synth: { bpm: 112, root: 220, scale: [0, 2, 4, 7, 9], wave: 'triangle' },
             lyrics: [],
-            audioUrl: rt.audioUrl,
-            fullResolved: Boolean(rt.audioUrl && !isPreviewAudioUrl(rt.audioUrl)),
+            audioUrl: resolvedUrl,
+            fullResolved: Boolean(
+              resolvedUrl && !isPreviewAudioUrl(resolvedUrl) && isFullAudioUrl(resolvedUrl)
+            ),
           };
 
       setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [trackToPlay, ...prev]));
@@ -2940,6 +2953,7 @@ export default function App() {
       }));
       setNowPlayingSource(`Ruang ${roomCode}`);
       if (shouldPlay) {
+        audioEngine.unlockAudio();
         setIsPlaying(true);
         startTrackAndResolveFull(trackToPlay, false, posSec);
       } else {
@@ -2947,10 +2961,12 @@ export default function App() {
         audioEngine.stop();
         setCurrentTime(posSec);
       }
-      showToast(`Sinkron ke lagu ruang: ${rt.title}`);
+      showToast(
+        shouldPlay ? `Memutar lagu ruang: ${rt.title}` : `Dijeda: ${rt.title}`
+      );
       window.setTimeout(() => {
         isRemoteRoomSyncRef.current = false;
-      }, 600);
+      }, 1200);
     },
     [allKnownTracks, roomCode, startTrackAndResolveFull, showToast]
   );
@@ -2979,7 +2995,7 @@ export default function App() {
     void listenRoomClient
       .syncPlayback({
         track: toRoomTrackSnapshot(currentTrack),
-        isPlaying,
+        isPlaying: true,
         positionSec: currentTimeRef.current,
       })
       .then((ok) => {
@@ -2989,7 +3005,73 @@ export default function App() {
             : 'Gagal menyiarkan lagu — cek koneksi server'
         );
       });
-  }, [currentTrack, isPlaying, roomCode, showToast]);
+  }, [currentTrack, roomCode, showToast]);
+
+  const handleToggleRoomPlayback = useCallback(() => {
+    const rt = roomSnapshot?.playback?.track;
+    if (!rt) return;
+    const sameTrack = currentTrack?.id === rt.id;
+    if (sameTrack && isPlaying) {
+      setIsPlaying(false);
+      audioEngine.stop();
+      void listenRoomClient.syncPlayback({
+        track: rt,
+        isPlaying: false,
+        positionSec: currentTimeRef.current,
+      });
+    } else {
+      const livePos = computeLiveRoomPosition(roomSnapshot.playback, listenRoomClient.serverOffsetMs);
+      handleFollowRoomTrack(rt, sameTrack ? currentTimeRef.current : livePos, true);
+      void listenRoomClient.syncPlayback({
+        track: rt,
+        isPlaying: true,
+        positionSec: sameTrack ? currentTimeRef.current : livePos,
+      });
+    }
+  }, [roomSnapshot?.playback, currentTrack?.id, isPlaying, handleFollowRoomTrack]);
+
+  const handleSelectAndBroadcastTrack = useCallback(
+    (track: Track) => {
+      audioEngine.unlockAudio();
+      const rawUrl = track.audioUrl ? normalizeFullStreamUrl(track.audioUrl) || track.audioUrl : '';
+      const resolvedUrl = rawUrl ? resolveStreamUrl(rawUrl) : undefined;
+      const normalized: Track = {
+        ...track,
+        audioUrl: resolvedUrl,
+        fullResolved: Boolean(
+          resolvedUrl && !isPreviewAudioUrl(resolvedUrl) && isFullAudioUrl(resolvedUrl)
+        ),
+      };
+      lastRoomTrackSyncedIdRef.current = normalized.id;
+      isRemoteRoomSyncRef.current = true;
+      setTracks((prev) => (prev.some((t) => t.id === normalized.id) ? prev : [normalized, ...prev]));
+      setPlayerState((prev) => ({
+        ...prev,
+        currentTrackId: normalized.id,
+        queue: prev.queue.includes(normalized.id) ? prev.queue : [normalized.id, ...prev.queue],
+      }));
+      setNowPlayingSource(`Ruang ${roomCode}`);
+      setIsPlaying(true);
+      startTrackAndResolveFull(normalized, true, 0);
+      void listenRoomClient
+        .syncPlayback({
+          track: toRoomTrackSnapshot(normalized),
+          isPlaying: true,
+          positionSec: 0,
+        })
+        .then((ok) => {
+          showToast(
+            ok
+              ? `Memutar & menyiarkan "${normalized.title}"`
+              : `Memutar "${normalized.title}" secara lokal`
+          );
+        });
+      window.setTimeout(() => {
+        isRemoteRoomSyncRef.current = false;
+      }, 1200);
+    },
+    [roomCode, startTrackAndResolveFull, showToast]
+  );
 
   useEffect(() => {
     if (!isNativeOverlaySupported()) return;
@@ -4005,12 +4087,12 @@ export default function App() {
       >
         {/* Dynamic Ambient Blurred Cover Backdrop inside phone frame */}
         {ambientCover && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-[320px] overflow-hidden z-0">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[320px] overflow-hidden z-0 contain-strict">
             <img
               src={ambientCover}
               alt=""
               aria-hidden="true"
-              className={`w-full h-full object-cover blur-[72px] scale-125 opacity-22 dark:opacity-36 transition-all duration-700 ${
+              className={`w-full h-full object-cover blur-[42px] scale-125 opacity-22 dark:opacity-36 transition-opacity duration-500 ${
                 settings.pSmoothAnim ? 'ambient-drift' : ''
               }`}
             />
@@ -4048,7 +4130,7 @@ export default function App() {
 
         {/* Main Scrollable Content */}
         <main
-          className={`relative z-10 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar px-4 pt-11 ${
+          className={`relative z-10 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar auv-scroller px-4 pt-11 ${
             currentTrack || activeSpotifyPlaylist ? 'pb-[158px]' : 'pb-[94px]'
           }`}
         >
@@ -4117,6 +4199,7 @@ export default function App() {
                 onOpenSpotifyImport={() => setSheet({ type: 'importLink' })}
                 onOpenAudioFileImport={() => fileInputRef.current?.click()}
                 onOpenSongStudio={() => setSongStudioOpen(true)}
+                onOpenAi={() => setAiOpen(true)}
                 onOpenAiPlaylist={() => setAiPlaylistOpen(true)}
                 onOpenPlaylist={(playlistId) => {
                   setSelectedPlaylistId(playlistId);
@@ -4452,7 +4535,7 @@ export default function App() {
                 </div>
                 <div className="h-[2.5px] rounded-full bg-[var(--text-primary)]/15 mt-1 overflow-hidden">
                   <div
-                    className="h-full bg-[#1ed760] transition-all duration-100"
+                    className="h-full bg-[#1ed760] transition-[width] duration-150 ease-linear"
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
@@ -4531,7 +4614,7 @@ export default function App() {
             type="button"
             onClick={() => setSubPage('search')}
             aria-label="Buka pencarian penuh"
-            className={`tap-press auv-glass-pill w-[52px] h-[52px] rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
+            className={`auv-glass-pill w-[52px] h-[52px] rounded-full flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform duration-75 ${
               subPage === 'search' ? '!border-[#1ed760] text-[#1ed760]' : 'text-[var(--text-primary)]'
             }`}
           >
@@ -5421,7 +5504,10 @@ export default function App() {
                   isPlaying={isPlaying}
                   currentTime={currentTime}
                   profileName={settings.profileName || 'Pendengar Zynova'}
+                  localTracks={tracks}
                   onFollowRoomTrack={handleFollowRoomTrack}
+                  onToggleRoomPlayback={handleToggleRoomPlayback}
+                  onSelectAndBroadcastTrack={handleSelectAndBroadcastTrack}
                   onBroadcastCurrentTrack={handleBroadcastCurrentTrack}
                   onSendMessage={(text, kind) => listenRoomClient.sendMessage(text, kind)}
                   onToast={showToast}

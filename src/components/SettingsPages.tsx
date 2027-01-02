@@ -54,15 +54,29 @@ import {
   SkipBack,
   SkipForward,
   RefreshCw,
+  Gamepad2,
+  Coffee,
+  Flame,
+  Zap,
 } from 'lucide-react';
 import { audioEngine } from '../audioEngine';
 import { AUDIO_QUALITY_META, formatTime, SOUND_STYLES } from '../data';
 import {
   DISCOVERY_GENRES,
+  HOME_CATEGORIES,
   fetchSoundFreelyLofiTracks,
   searchOnlineSongs,
   searchYouTubeMusic,
 } from '../services/musicSearch';
+import { useOnlineStatus, useSearchSuggestions } from '../services/searchSuggestions';
+import {
+  ExploreChartsView,
+  ExploreGrid2x2,
+  ExploreHistoryView,
+  ExploreMoodsGenresView,
+  ExploreNewReleasesView,
+  type ExploreViewId,
+} from './ExploreViews';
 import { formatBytes, OfflineTrackMeta } from '../services/offlineStore';
 import {
   checkOverlayPermission,
@@ -300,7 +314,22 @@ export function SettingsPages({
   const [sfError, setSfError] = useState<string | null>(null);
   const [sfPlaybackExpanded, setSfPlaybackExpanded] = useState(false);
   const [lastSearchedQuery, setLastSearchedQuery] = useState('');
+  const [showAllLibraryMatches, setShowAllLibraryMatches] = useState(false);
+  const [exploreView, setExploreView] = useState<ExploreViewId | null>(null);
   const [benchText, setBenchText] = useState('Terakhir: cocok Seimbang, 60 fps');
+  const isOnline = useOnlineStatus();
+  const { suggestions: searchSuggestions, loading: suggestionsLoading } = useSearchSuggestions(
+    globalSearch,
+    {
+      enabled: subPage === 'search' && searchSource !== 'soundfreely',
+      tracks,
+      playlists,
+      history: searchHistory,
+      extraTracks: [...onlineResults, ...ytResults],
+      max: 7,
+      debounceMs: 250,
+    }
+  );
 
   const offlineIds = new Set(offlineList.map((o) => o.id));
   const downloadingSet = new Set(downloadingIds);
@@ -344,6 +373,12 @@ export function SettingsPages({
     setShowSpotifyEmbed(false);
   }, [selectedPlaylistId]);
 
+  useEffect(() => {
+    if (subPage !== 'search') {
+      setExploreView(null);
+    }
+  }, [subPage]);
+
   const loadSoundFreelyTestTracks = useCallback(async () => {
     setSfLoading(true);
     setSfError(null);
@@ -378,6 +413,17 @@ export function SettingsPages({
         setLastSearchedQuery('');
         return;
       }
+      if (!isOnline) {
+        setLastSearchedQuery('');
+        setOnlineResults([]);
+        setYtResults([]);
+        setOnlineLoading(false);
+        setYtLoading(false);
+        setOnlineError('Tidak ada koneksi internet — menampilkan hasil offline dari pustaka.');
+        setYtError(null);
+        return;
+      }
+
       setLastSearchedQuery(q);
       onRecordSearchHistory(q);
 
@@ -437,7 +483,7 @@ export function SettingsPages({
 
       await Promise.all(jobs);
     },
-    [loadSoundFreelyTestTracks, onRecordSearchHistory, searchSource]
+    [isOnline, loadSoundFreelyTestTracks, onRecordSearchHistory, searchSource]
   );
 
   // Auto-trigger search when opened with a seed query from HomeTab (genre card or inline search button)
@@ -450,7 +496,7 @@ export function SettingsPages({
     }
   }, [subPage, searchSeedQuery, runOnlineSearch, onClearSearchSeed]);
 
-  // Debounced live search as user types in full-screen Search
+  // Debounced live online-first search as user types in full-screen Search
   useEffect(() => {
     if (subPage !== 'search') return;
     const q = globalSearch.trim();
@@ -460,14 +506,16 @@ export function SettingsPages({
       setYtResults([]);
       setYtError(null);
       setLastSearchedQuery('');
+      setShowAllLibraryMatches(false);
       return;
     }
+    if (!isOnline) return;
     if (q === lastSearchedQuery) return;
     const t = window.setTimeout(() => {
       runOnlineSearch(q);
-    }, 520);
+    }, 300);
     return () => window.clearTimeout(t);
-  }, [subPage, globalSearch, lastSearchedQuery, runOnlineSearch]);
+  }, [subPage, globalSearch, lastSearchedQuery, isOnline, runOnlineSearch]);
 
   if (!subPage) return null;
 
@@ -480,13 +528,13 @@ export function SettingsPages({
     subtitle?: string;
     right?: React.ReactNode;
   }) => (
-    <header className="relative z-10 border-b border-[var(--border-subtle)] bg-[var(--bg-main)]/80 backdrop-blur-2xl shrink-0">
+    <header className="relative z-10 border-b border-[var(--border-glass)] auv-glass-bar shrink-0">
       <div className="w-full max-w-5xl mx-auto flex items-center gap-3.5 px-4 sm:px-6 py-3 min-h-[62px]">
         <button
           type="button"
           onClick={onClose}
           aria-label="Kembali"
-          className="tap-press w-11 h-11 rounded-full auv-card text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer hover:bg-[var(--bg-elevated)] transition-colors"
+          className="w-11 h-11 rounded-full auv-glass-pill text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform duration-75"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
@@ -511,7 +559,7 @@ export function SettingsPages({
     return (
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[300px] overflow-hidden z-0">
         <div
-          className="w-full h-full opacity-25 dark:opacity-38 blur-[88px] transition-all duration-700"
+          className="w-full h-full opacity-35 dark:opacity-50 transition-opacity duration-500"
           style={{ background: tint || defaultAura }}
         />
         <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[var(--bg-main)]/60 to-[var(--bg-main)]" />
@@ -3086,15 +3134,86 @@ export function SettingsPages({
       settings.soundStyle !== 'asli' ||
       (settings.volumeBoost ?? 100) >= 175;
 
+    if (exploreView === 'moods') {
+      return (
+        <ExploreMoodsGenresView
+          onBack={() => setExploreView(null)}
+          onSelectQuery={(query) => {
+            setExploreView(null);
+            setSearchSource('all');
+            setGlobalSearch(query);
+            void runOnlineSearch(query, 'all');
+          }}
+        />
+      );
+    }
+
+    if (exploreView === 'charts') {
+      return (
+        <ExploreChartsView
+          onBack={() => setExploreView(null)}
+          allKnownTracks={allKnownTracks}
+          onPlayTrackList={(tr, list, sourceLabel) => {
+            if (onPlayShelfTrack) {
+              onPlayShelfTrack(tr, list, sourceLabel);
+            } else {
+              onPlayOnlineTrack(tr, false);
+            }
+          }}
+          onSearchArtist={(artist) => {
+            setExploreView(null);
+            setSearchSource('all');
+            setGlobalSearch(artist);
+            void runOnlineSearch(artist, 'all');
+          }}
+        />
+      );
+    }
+
+    if (exploreView === 'new') {
+      return (
+        <ExploreNewReleasesView
+          onBack={() => setExploreView(null)}
+          allKnownTracks={allKnownTracks}
+          onPlayTrackList={(tr, list, sourceLabel) => {
+            if (onPlayShelfTrack) {
+              onPlayShelfTrack(tr, list, sourceLabel);
+            } else {
+              onPlayOnlineTrack(tr, false);
+            }
+          }}
+        />
+      );
+    }
+
+    if (exploreView === 'history') {
+      return (
+        <ExploreHistoryView
+          onBack={() => setExploreView(null)}
+          state={state}
+          allKnownTracks={allKnownTracks}
+          onPlayHistoryTrack={(tr) => {
+            if (tr.audioUrl) {
+              onPlayOnlineTrack(tr, false);
+            } else {
+              onPlayTrack(tr.id, 'Riwayat');
+            }
+          }}
+          onOpenTrackMenu={onOpenTrackMenu}
+          onToast={onToast}
+        />
+      );
+    }
+
     return (
       <section className="absolute inset-0 z-40 flex flex-col bg-[var(--bg-main)] overflow-hidden">
         <BackdropAura tint="radial-gradient(circle at 20% 0%, #1ed760, transparent 56%), radial-gradient(circle at 80% 10%, #8b5cf6, transparent 56%)" />
-        <div className="relative z-10 flex items-center gap-2 px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-main)]/75 backdrop-blur-2xl shrink-0">
+        <div className="relative z-10 flex items-center gap-2 px-4 py-3 border-b border-[var(--border-glass)] auv-glass-bar shrink-0">
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup pencarian"
-            className="tap-press w-10 h-10 rounded-full auv-card text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer"
+            className="w-10 h-10 rounded-full auv-glass-pill text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform duration-75"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -3103,7 +3222,7 @@ export function SettingsPages({
               e.preventDefault();
               runOnlineSearch(globalSearch);
             }}
-            className="flex-1 flex items-center gap-2 auv-card rounded-full px-3.5 py-2 min-w-0"
+            className="flex-1 flex items-center gap-2 auv-glass-pill rounded-full px-3.5 py-2 min-w-0"
           >
             <Search className="w-4 h-4 text-[#1ed760] shrink-0" />
             <input
@@ -3111,7 +3230,7 @@ export function SettingsPages({
               autoFocus
               value={globalSearch}
               onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="Cari lagu, artis, atau video YouTube Music..."
+              placeholder="Lagu, artis, podcast, atau tautan..."
               className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
             {(onlineLoading || ytLoading) && <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin shrink-0" />}
@@ -3139,8 +3258,8 @@ export function SettingsPages({
             onClick={onOpenSuaraSheet}
             aria-label="Setelan Suara"
             title="Setelan Suara, Power Amp, Equalizer"
-            className={`tap-press w-10 h-10 rounded-full auv-card flex items-center justify-center shrink-0 cursor-pointer ${
-              hasCustomSound ? 'text-[#1ed760] border-[#1ed760]/45' : 'text-[var(--text-primary)]'
+            className={`w-10 h-10 rounded-full auv-glass-pill flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform duration-75 ${
+              hasCustomSound ? 'text-[#1ed760] !border-[#1ed760]/45' : 'text-[var(--text-primary)]'
             }`}
           >
             <SlidersHorizontal className="w-[18px] h-[18px]" />
@@ -3280,13 +3399,52 @@ export function SettingsPages({
             )}
           </div>
 
+          {/* Quick Mood & Category Pills (relocated from Beranda for cleaner separation) */}
+          {!q && searchSource !== 'soundfreely' && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-0.5">
+              {HOME_CATEGORIES.map((cat) => {
+                const IconComp =
+                  cat.icon === 'gamepad'
+                    ? Gamepad2
+                    : cat.icon === 'coffee'
+                    ? Coffee
+                    : cat.icon === 'flame'
+                    ? Flame
+                    : cat.icon === 'sparkles'
+                    ? Sparkles
+                    : cat.icon === 'zap'
+                    ? Zap
+                    : Moon;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setGlobalSearch(cat.query);
+                      void runOnlineSearch(cat.query);
+                    }}
+                    className="tap-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full auv-card border border-[var(--border-subtle)] text-[12px] font-bold text-[var(--text-primary)] hover:border-[#1ed760]/45 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <IconComp className="w-3.5 h-3.5 text-[#1ed760] shrink-0" />
+                    <span>{cat.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Jelajahi (Explore) 2x2 Color Card Grid — above search history */}
+          {!q && searchSource !== 'soundfreely' && (
+            <ExploreGrid2x2 onOpenView={(view) => setExploreView(view)} />
+          )}
+
           {/* Quick Search History Chips */}
           {!q && searchSource !== 'soundfreely' && searchHistory.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between px-0.5">
                 <div className="flex items-center gap-1.5 text-[12px] font-bold text-[var(--text-secondary)]">
                   <History className="w-3.5 h-3.5" />
-                  <span>Riwayat Pencarian Cepat</span>
+                  <span>Pencarian kamu</span>
                 </div>
                 <button
                   type="button"
@@ -3489,7 +3647,11 @@ export function SettingsPages({
           )}
 
         {q && (() => {
-          const allSearchTracks = [...ytResults, ...onlineResults, ...matchedTracks, ...sfResults];
+          // Online-first: always prioritize online/YouTube results while connected;
+          // fall back seamlessly to local library matches when offline or empty.
+          const allSearchTracks = isOnline
+            ? [...ytResults, ...onlineResults, ...sfResults, ...matchedTracks]
+            : [...matchedTracks, ...sfResults];
           const seenKeys = new Set<string>();
           const uniqueTracks: Track[] = [];
           allSearchTracks.forEach((t) => {
@@ -3505,9 +3667,132 @@ export function SettingsPages({
             new Set(uniqueTracks.map((t) => t.artist.trim()).filter(Boolean))
           ).slice(0, 8);
           const playlistList = matchedPlaylists;
+          const visibleLibraryMatches = showAllLibraryMatches
+            ? matchedTracks
+            : matchedTracks.slice(0, 3);
 
           return (
-            <div className="space-y-6">
+            <div className="space-y-5">
+              {/* Honest Offline Status Banner when internet is unavailable */}
+              {!isOnline && (
+                <div className="auv-card rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5 border border-amber-400/30 bg-amber-500/10">
+                  <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span className="text-[11.5px] font-semibold text-amber-200 leading-snug">
+                    Mode Offline — menampilkan lagu dari pustaka lokal. Aktifkan internet untuk pencarian online penuh.
+                  </span>
+                </div>
+              )}
+
+              {/* Di Pustaka kamu + Tampilkan semua */}
+              {matchedTracks.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between px-0.5">
+                    <h3 className="text-[12px] font-bold tracking-[0.06em] uppercase text-[var(--text-secondary)]">
+                      Di Pustaka kamu
+                    </h3>
+                    {matchedTracks.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllLibraryMatches((v) => !v)}
+                        className="text-[11.5px] font-bold text-[#1ed760] cursor-pointer"
+                      >
+                        {showAllLibraryMatches ? 'Ringkas' : `Tampilkan semua (${matchedTracks.length})`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="auv-card rounded-[20px] p-1.5 space-y-0.5">
+                    {visibleLibraryMatches.map((tr) => {
+                      const isActive = state.currentTrackId === tr.id;
+                      return (
+                        <button
+                          key={`lib-${tr.id}`}
+                          type="button"
+                          onClick={() => onPlayTrack(tr.id, 'Di Pustaka kamu')}
+                          className={`tap-press w-full flex items-center gap-2.5 p-2 rounded-[14px] text-left cursor-pointer transition-colors ${
+                            isActive ? 'bg-[#1ed760]/12' : 'hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          {tr.cover ? (
+                            <img
+                              src={tr.cover}
+                              alt={tr.title}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-[10px] object-cover shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-[10px] bg-[#1ed760]/18 text-[#1ed760] flex items-center justify-center shrink-0">
+                              <Music2 className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className={`text-[13px] font-bold truncate ${
+                                isActive ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {tr.title}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                              {tr.artist} · Tersimpan
+                            </div>
+                          </div>
+                          {isActive && isPlaying ? (
+                            <Pause className="w-4 h-4 text-[#1ed760] fill-current shrink-0 mr-1" />
+                          ) : (
+                            <Play className="w-4 h-4 text-[var(--text-secondary)] fill-current shrink-0 mr-1" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Live Search Suggestions (Autocomplete) — directly below "Di Pustaka kamu" / "Tampilkan semua" */}
+              {searchSource !== 'soundfreely' && (searchSuggestions.length > 0 || suggestionsLoading) && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[11px] font-bold tracking-[0.06em] uppercase text-[var(--text-secondary)]">
+                      Saran Pencarian
+                    </span>
+                    {suggestionsLoading && (
+                      <Loader2 className="w-3.5 h-3.5 text-[#1ed760] animate-spin" />
+                    )}
+                  </div>
+                  <div className="auv-card rounded-[20px] divide-y divide-[var(--border-subtle)] overflow-hidden">
+                    {searchSuggestions.map((term) => (
+                      <button
+                        key={`sug-${term}`}
+                        type="button"
+                        onClick={() => {
+                          setGlobalSearch(term);
+                          void runOnlineSearch(term);
+                        }}
+                        className="tap-press w-full flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        <Search className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                        <span className="flex-1 min-w-0 text-[13.5px] font-medium text-[var(--text-primary)] truncate">
+                          {term}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Loading / Online Error Feedback */}
+              {isOnline && (onlineLoading || ytLoading) && onlineResults.length === 0 && ytResults.length === 0 && (
+                <div className="auv-card rounded-[20px] p-4 flex items-center justify-center gap-2.5 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin" />
+                  <span>Mencari lagu secara online untuk &ldquo;{globalSearch.trim()}&rdquo;...</span>
+                </div>
+              )}
+
+              {isOnline && !onlineLoading && !ytLoading && onlineResults.length === 0 && ytResults.length === 0 && (onlineError || ytError) && (
+                <div className="auv-card rounded-[20px] p-4 text-xs text-[var(--text-secondary)] text-center">
+                  {onlineError || ytError}
+                </div>
+              )}
               {/* 1. Lagu Paling Cocok */}
               {topMatch && (
                 <div className="space-y-2.5">

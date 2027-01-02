@@ -6,8 +6,6 @@ import {
   X,
   ChevronRight,
   MoreVertical,
-  Search,
-  Settings,
   Trash2,
   Upload,
   Link2,
@@ -21,7 +19,6 @@ import {
   Plus,
   Check,
   RotateCw,
-  Bot,
   Download,
   Loader2,
   WifiOff,
@@ -40,6 +37,7 @@ import {
   YtRecItem,
   fetchSoundFreelyLofiTracks,
   searchOnlineSongs,
+  searchYouTubeMusic,
   getYouTubeMusicRecommendations,
   getDailySeedKey,
   seededShuffle,
@@ -48,6 +46,17 @@ import {
 import { POPULAR_COMMUNITY_PLAYLISTS, POPULAR_TRACKS } from '../services/popularPlaylists';
 import { PlayerState, Playlist, StudioSettings, Track } from '../types';
 import { WaveformDots } from './SharedUI';
+
+const VIRAL_YEARS: Array<{ year: number; query: string; altQuery: string; minTarget: number; desc: string }> = [
+  { year: 2020, query: 'lagu viral indonesia 2020', altQuery: 'pop hits indonesia 2020', minTarget: 20, desc: '20+ hits paling viral sepanjang 2020' },
+  { year: 2021, query: 'lagu viral indonesia 2021', altQuery: 'tiktok viral indonesia 2021', minTarget: 20, desc: '20+ pop & TikTok paling hits 2021' },
+  { year: 2022, query: 'lagu viral indonesia 2022', altQuery: 'pop indonesia terpopuler 2022', minTarget: 20, desc: '20+ lagu terpopuler & viral 2022' },
+  { year: 2023, query: 'lagu viral indonesia 2023', altQuery: 'trending musik indonesia 2023', minTarget: 20, desc: '20+ tangga lagu viral terbaik 2023' },
+  { year: 2024, query: 'lagu viral indonesia 2024', altQuery: 'lagu galau viral indonesia 2024', minTarget: 20, desc: '20+ hits teratas & galau viral 2024' },
+  { year: 2025, query: 'lagu viral indonesia 2025', altQuery: 'pop indonesia hits 2025', minTarget: 20, desc: '20+ lagu paling sering diputar 2025' },
+  { year: 2026, query: 'lagu viral indonesia 2026', altQuery: 'trending pop indonesia 2026', minTarget: 20, desc: '20+ hits viral sepanjang tahun 2026' },
+  { year: 2027, query: 'lagu viral terbaru indonesia 2027', altQuery: 'rilis baru indonesia 2027', minTarget: 6, desc: 'Lagu viral & terbaru awal 2027' },
+];
 
 interface HomeTabProps {
   tracks: Track[];
@@ -147,7 +156,6 @@ export function HomeTab({
   onOpenRecap2026,
   onClearAllPrompt,
 }: HomeTabProps) {
-  const [searchQuery, setSearchQuery] = useState('');
   const [activeCatId, setActiveCatId] = useState<string>('all');
   const [shelfData, setShelfData] = useState<Record<string, Track[]>>({});
   const [shelfLoading, setShelfLoading] = useState<Record<string, boolean>>({});
@@ -156,6 +164,11 @@ export function HomeTab({
   const [refreshRound, setRefreshRound] = useState<number>(0);
   const [ytLoading, setYtLoading] = useState<boolean>(false);
   const [ytRecs, setYtRecs] = useState<YtRecItem[]>([]);
+  const [viralYear, setViralYear] = useState<number>(2027);
+  const [viralTracksByYear, setViralTracksByYear] = useState<Record<number, Track[]>>({});
+  const [viralLoading, setViralLoading] = useState<boolean>(false);
+  const [viralError, setViralError] = useState<boolean>(false);
+  const [viralExpanded, setViralExpanded] = useState<boolean>(false);
   const [nyBannerDismissed, setNyBannerDismissed] = useState(false);
   const [newYearVisible, setNewYearVisible] = useState<boolean>(
     () => Date.now() < NEW_YEAR_2027_EXPIRY_MS
@@ -200,6 +213,71 @@ export function HomeTab({
     void loadYtDaily(refreshRound);
   }, [loadYtDaily, refreshRound]);
 
+  const activeViralMeta = VIRAL_YEARS.find((v) => v.year === viralYear) || VIRAL_YEARS[VIRAL_YEARS.length - 1];
+
+  useEffect(() => {
+    setViralExpanded(false);
+    if (viralTracksByYear[viralYear]?.length) {
+      setViralError(false);
+      return;
+    }
+    let active = true;
+    setViralLoading(true);
+    setViralError(false);
+    const loadViral = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (active) setViralError(true);
+          return;
+        }
+        const targetCap = activeViralMeta.year === 2027 ? 12 : 24;
+        const [primary, secondary, yt] = await Promise.all([
+          searchOnlineSongs(activeViralMeta.query, activeViralMeta.year === 2027 ? 10 : 18).catch(() => []),
+          activeViralMeta.year === 2027
+            ? Promise.resolve([] as Track[])
+            : searchOnlineSongs(activeViralMeta.altQuery, 18).catch(() => []),
+          activeViralMeta.year === 2027
+            ? searchYouTubeMusic(activeViralMeta.query, 6).catch(() => [])
+            : searchYouTubeMusic(activeViralMeta.query, 12).catch(() => []),
+        ]);
+
+        const seen = new Set<string>();
+        const merged: Track[] = [];
+        const pushUnique = (t: Track) => {
+          const key = `${t.title.toLowerCase().trim()}::${t.artist.toLowerCase().trim()}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          merged.push(t);
+        };
+        primary.forEach(pushUnique);
+        yt.forEach(pushUnique);
+        secondary.forEach(pushUnique);
+
+        // If 2020-2026 still returned under 20 unique tracks, grab global hits for that year
+        if (activeViralMeta.year !== 2027 && merged.length < activeViralMeta.minTarget) {
+          const extra = await searchOnlineSongs(`top hits global ${activeViralMeta.year}`, 16).catch(() => []);
+          extra.forEach(pushUnique);
+        }
+
+        if (!active) return;
+        const finalTracks = merged.slice(0, targetCap);
+        if (finalTracks.length > 0) {
+          setViralTracksByYear((prev) => ({ ...prev, [viralYear]: finalTracks }));
+        } else {
+          setViralError(true);
+        }
+      } catch {
+        if (active) setViralError(true);
+      } finally {
+        if (active) setViralLoading(false);
+      }
+    };
+    void loadViral();
+    return () => {
+      active = false;
+    };
+  }, [viralYear, activeViralMeta, viralTracksByYear]);
+
   const [sfOpen, setSfOpen] = useState(false);
   const [sfTracks, setSfTracks] = useState<Track[]>([]);
   const [sfLoading, setSfLoading] = useState(false);
@@ -225,7 +303,7 @@ export function HomeTab({
 
   const todayStr = formatIndonesianDate();
   const greeting = getGreeting();
-  const q = searchQuery.trim().toLowerCase();
+  const q = '';
   const savedIds = new Set(tracks.map((t) => t.id));
   const offlineSet = new Set(offlineIds);
   const downloadingSet = new Set(downloadingIds);
@@ -347,29 +425,12 @@ export function HomeTab({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onOpenAi}
-              aria-label="Buka Zynova AI"
-              className="tap-press auv-card inline-flex items-center gap-1 px-3 h-10 rounded-full text-[#1ed760] text-xs font-extrabold cursor-pointer"
-            >
-              <Bot className="w-4 h-4" />
-              <span>AI</span>
-            </button>
-            <button
-              type="button"
               onClick={onOpenOffline}
               aria-label="Musik Offline"
               title={`Musik Offline (${offlineIds.length})`}
               className="tap-press auv-card w-10 h-10 rounded-full text-[var(--text-primary)] flex items-center justify-center cursor-pointer relative"
             >
               <WifiOff className="w-[17px] h-[17px]" />
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Buka Pengaturan"
-              className="tap-press auv-card w-10 h-10 rounded-full text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
-            >
-              <Settings className="w-[18px] h-[18px]" />
             </button>
             {tracks.length > 0 && (
               <button
@@ -383,76 +444,6 @@ export function HomeTab({
             )}
           </div>
         </div>
-
-        {/* Live Search Bar with Online Search Action */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onOpenOnlineSearch(searchQuery.trim());
-          }}
-          className="auv-card flex items-center gap-2 rounded-full pl-4 pr-2 py-1.5"
-        >
-          <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari lagu asli, artis, atau playlist..."
-            aria-label="Cari lagu atau playlist"
-            className="flex-1 bg-transparent border-none outline-none text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] py-1"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Hapus pencarian"
-              className="w-5 h-5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
-          <button
-            type="submit"
-            className="tap-press px-3 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {q ? 'Cari Online' : 'Jelajah'}
-          </button>
-        </form>
-
-        {/* Separated Category Filter Tabs */}
-        {!q && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-0.5">
-            <button
-              type="button"
-              onClick={() => setActiveCatId('all')}
-              className={`tap-press px-3.5 py-1.5 rounded-full text-[11.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer border transition-all ${
-                activeCatId === 'all'
-                  ? 'bg-[var(--text-primary)] text-[var(--bg-main)] border-transparent shadow-sm'
-                  : 'auv-card text-[var(--text-primary)] border-[var(--border-subtle)]'
-              }`}
-            >
-              Semua
-            </button>
-            {HOME_CATEGORIES.map((cat) => {
-              const active = activeCatId === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setActiveCatId(cat.id)}
-                  className={`tap-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer border transition-all ${
-                    active
-                      ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760] shadow-[0_6px_16px_rgba(30,215,96,0.28)]'
-                      : 'auv-card text-[var(--text-primary)] border-[var(--border-subtle)]'
-                  }`}
-                >
-                  <CategoryIcon icon={cat.icon} className="w-3.5 h-3.5" />
-                  <span>{cat.shortLabel}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {/* Kartu Perayaan Tahun Baru 2027 (otomatis terhapus 10 Jan 2027 jam 23:59) */}
@@ -1086,6 +1077,216 @@ export function HomeTab({
         );
       })()}
 
+      {/* Dedicated Viral Songs by Year (2020–2027) Playlist Section — Centered in Beranda */}
+      {!q && activeCatId === 'all' && (() => {
+        const list = viralTracksByYear[viralYear] || [];
+        const fallbackOffline = list.length === 0 && viralError ? tracks.slice(0, 20) : [];
+        const fullList = list.length > 0 ? list : fallbackOffline;
+        const visibleTracks = viralExpanded ? fullList : fullList.slice(0, 10);
+        return (
+          <section className="space-y-3 pt-1">
+            <div className="flex items-end justify-between gap-2 px-0.5">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#1ed760]">
+                  <TrendingUp className="w-3.5 h-3.5" />
+                  <span>Arsip Viral</span>
+                </div>
+                <h2 className="text-[19px] font-extrabold tracking-tight text-[var(--text-primary)] leading-tight mt-0.5">
+                  Lagu Viral 2020–2027
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenOnlineSearch(activeViralMeta.query)}
+                className="text-[11.5px] font-bold text-[#1ed760] cursor-pointer whitespace-nowrap"
+              >
+                Lihat semua
+              </button>
+            </div>
+
+            {/* Separate Year Selector Pills: 2020 - 2027 */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-0.5">
+              {VIRAL_YEARS.map((item) => {
+                const active = item.year === viralYear;
+                return (
+                  <button
+                    key={item.year}
+                    type="button"
+                    onClick={() => setViralYear(item.year)}
+                    className={`tap-press px-3.5 py-1.5 rounded-full text-[12px] font-extrabold tabular-nums whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                      active
+                        ? 'bg-[#1ed760] text-[#051b0c] border-[#1ed760] shadow-[0_6px_18px_rgba(30,215,96,0.28)]'
+                        : 'auv-card text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[#1ed760]/45'
+                    }`}
+                  >
+                    {item.year}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Featured Year Playlist Card */}
+            <div className="auv-card rounded-[24px] overflow-hidden border border-white/10">
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3 bg-gradient-to-r from-[#1ed760]/18 via-emerald-950/35 to-transparent border-b border-[var(--border-subtle)]">
+                <div className="min-w-0">
+                  <div className="text-[15px] font-extrabold text-[var(--text-primary)] leading-tight tabular-nums">
+                    Playlist Viral {activeViralMeta.year}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-secondary)] truncate mt-0.5">
+                    {viralError && list.length === 0
+                      ? 'Offline — menampilkan lagu tersimpan'
+                      : activeViralMeta.desc}
+                  </div>
+                </div>
+                {fullList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPlayShelfTrack(
+                        fullList[0],
+                        fullList,
+                        `Viral ${activeViralMeta.year}`
+                      )
+                    }
+                    aria-label={`Putar semua Viral ${activeViralMeta.year}`}
+                    className="tap-press w-10 h-10 rounded-full bg-[#1ed760] text-[#051b0c] flex items-center justify-center shrink-0 cursor-pointer shadow-lg"
+                  >
+                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                  </button>
+                )}
+              </div>
+
+              {viralLoading && visibleTracks.length === 0 ? (
+                <div className="p-6 flex items-center justify-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Loader2 className="w-4 h-4 text-[#1ed760] animate-spin" />
+                  <span>Memuat lagu viral tahun {viralYear}...</span>
+                </div>
+              ) : visibleTracks.length === 0 ? (
+                <div className="p-5 text-center space-y-2">
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Belum bisa memuat daftar lagu viral {viralYear}. Pastikan koneksi internet aktif.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenOnlineSearch(activeViralMeta.query)}
+                    className="tap-press px-4 py-1.5 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-extrabold cursor-pointer"
+                  >
+                    Cari Viral {viralYear}
+                  </button>
+                </div>
+              ) : (
+                <div className="p-1.5 space-y-0.5">
+                  {visibleTracks.map((tr, idx) => {
+                    const isActive = state.currentTrackId === tr.id;
+                    const isSaved = savedIds.has(tr.id);
+                    const isOffline = offlineSet.has(tr.id);
+                    const isDownloading = downloadingSet.has(tr.id);
+                    return (
+                      <div
+                        key={`viral-${viralYear}-${tr.id}`}
+                        className={`flex items-center gap-2.5 p-2 rounded-[14px] transition-colors ${
+                          isActive ? 'bg-[#1ed760]/12' : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayShelfTrack(tr, visibleTracks, `Viral ${activeViralMeta.year}`)
+                          }
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          <span className="w-4 text-center text-[11px] font-extrabold text-[var(--text-secondary)] tabular-nums shrink-0">
+                            {idx + 1}
+                          </span>
+                          <div className="relative w-11 h-11 rounded-[10px] overflow-hidden shrink-0 bg-[var(--bg-elevated)] border border-white/10">
+                            {tr.cover ? (
+                              <img
+                                src={tr.cover}
+                                alt={tr.title}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#1ed760]">
+                                <Music2 className="w-4 h-4" />
+                              </div>
+                            )}
+                            <div
+                              className={`absolute inset-0 flex items-center justify-center ${
+                                isActive ? 'bg-black/45' : 'bg-black/15'
+                              }`}
+                            >
+                              {isActive && isPlaying ? (
+                                <WaveformDots active={true} color="#1ed760" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 text-white fill-current ml-0.5" />
+                              )}
+                            </div>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className={`text-[13px] font-bold truncate ${
+                                isActive ? 'text-[#1ed760]' : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {tr.title}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
+                              {tr.artist} · {formatTime(tr.duration)}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => onDownloadOffline(tr)}
+                          aria-label={isOffline ? 'Tersimpan offline' : `Unduh ${tr.title}`}
+                          className={`tap-press w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
+                            isOffline ? 'text-[#1ed760]' : 'text-[var(--text-secondary)] hover:text-white'
+                          }`}
+                        >
+                          {isDownloading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1ed760]" />
+                          ) : isOffline ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaved}
+                          onClick={() => onSaveOnlineTrack(tr)}
+                          aria-label={isSaved ? 'Sudah disimpan' : `Simpan ${tr.title}`}
+                          className={`tap-press w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer border ${
+                            isSaved
+                              ? 'bg-[#1ed760]/15 text-[#1ed760] border-[#1ed760]/30 cursor-default'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          {isSaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {fullList.length > 10 && (
+                    <button
+                      type="button"
+                      onClick={() => setViralExpanded((v) => !v)}
+                      className="tap-press w-full py-2.5 mt-1 rounded-[14px] text-xs font-extrabold text-[#1ed760] hover:bg-white/[0.04] cursor-pointer"
+                    >
+                      {viralExpanded
+                        ? 'Ringkas daftar lagu'
+                        : `Tampilkan semua ${fullList.length} lagu Viral ${activeViralMeta.year}`}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        );
+      })()}
+
       {/* All Separated Popular Song Shelves (Editorial Rhythmic Layout) */}
       {!q && activeCatId === 'all' && (
         <div className="space-y-8 pt-2">
@@ -1240,7 +1441,7 @@ export function HomeTab({
                           className="tap-press w-[148px] shrink-0 text-left cursor-pointer group space-y-2"
                         >
                           <div
-                            className={`relative w-[148px] h-[148px] rounded-[16px] overflow-hidden bg-[var(--bg-elevated)] shadow-[0_12px_28px_rgba(0,0,0,0.34)] transition-all ${
+                            className={`relative w-[148px] h-[148px] rounded-[16px] overflow-hidden bg-[var(--bg-elevated)] shadow-[0_12px_28px_rgba(0,0,0,0.34)] transition-transform duration-150 ${
                               active ? 'ring-2 ring-[#1ed760]' : ''
                             }`}
                           >
@@ -1472,7 +1673,7 @@ export function HomeTab({
               return (
                 <div
                   key={pl.id}
-                  className={`auv-card rounded-[22px] overflow-hidden transition-all ${
+                  className={`auv-card rounded-[22px] overflow-hidden transition-colors ${
                     isSpotifyActive ? 'border-[#1ed760]/45 shadow-[0_12px_32px_rgba(30,215,96,0.16)]' : ''
                   }`}
                 >
@@ -1682,23 +1883,6 @@ export function HomeTab({
               );
             })}
           </div>
-        </div>
-      )}
-
-      {/* Search empty result with direct online search action */}
-      {q && filteredTracks.length === 0 && filteredPlaylists.length === 0 && (
-        <div className="auv-card rounded-[20px] p-5 text-center space-y-2.5">
-          <div className="text-xs text-[var(--text-secondary)]">
-            Tidak ada di pustaka lokal untuk &ldquo;{searchQuery}&rdquo;.
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenOnlineSearch(searchQuery.trim())}
-            className="tap-press inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1ed760] text-[#051b0c] text-xs font-bold cursor-pointer"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Cari &ldquo;{searchQuery.trim()}&rdquo; secara online</span>
-          </button>
         </div>
       )}
     </div>

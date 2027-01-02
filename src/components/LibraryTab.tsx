@@ -23,6 +23,7 @@ import {
   ChevronRight,
   ListMusic,
   X,
+  Bot,
 } from 'lucide-react';
 import { formatTime } from '../data';
 import { PlayerState, Playlist, Track } from '../types';
@@ -41,6 +42,7 @@ interface LibraryTabProps {
   onOpenSpotifyImport: () => void;
   onOpenAudioFileImport: () => void;
   onOpenSongStudio: () => void;
+  onOpenAi?: () => void;
   onOpenAiPlaylist?: () => void;
   onOpenPlaylist: (playlistId: string) => void;
   onOpenPlaylistMenu: (playlistId: string) => void;
@@ -82,6 +84,7 @@ export function LibraryTab({
   onOpenSpotifyImport,
   onOpenAudioFileImport,
   onOpenSongStudio,
+  onOpenAi,
   onOpenAiPlaylist,
   onOpenPlaylist,
   onOpenPlaylistMenu,
@@ -215,6 +218,17 @@ export function LibraryTab({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {onOpenAi && (
+            <button
+              type="button"
+              onClick={onOpenAi}
+              aria-label="Buka Zynova AI"
+              className="tap-press auv-card inline-flex items-center gap-1 px-3 h-10 rounded-full text-[#1ed760] text-xs font-extrabold cursor-pointer"
+            >
+              <Bot className="w-4 h-4" />
+              <span>AI</span>
+            </button>
+          )}
           {hasAny && (
             <button
               type="button"

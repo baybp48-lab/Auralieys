@@ -143,9 +143,6 @@ export function ZynovaIntroSplash({ smoothAnim = true, onDone }: ZynovaIntroSpla
         <div className="text-[30px] font-extrabold tracking-[-0.04em] leading-none text-white">
           Zynova
         </div>
-        <div className="text-[12px] font-medium tracking-[0.14em] text-white/55 mt-2">
-          Audio Studio
-        </div>
       </div>
     </div>
   );

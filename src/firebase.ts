@@ -28,7 +28,8 @@ function initFirestoreDb() {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -98,16 +99,34 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionCheckInFlight = false;
 async function testConnection(): Promise<void> {
+  if (connectionCheckInFlight) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
+  connectionCheckInFlight = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
+    } else if (code === 'unavailable' || msg.includes('unavailable')) {
+      // Transient backend reachability issue; Firestore stays in offline cache mode and retries on reconnect.
+      if (typeof window !== 'undefined') {
+        window.addEventListener(
+          'online',
+          () => {
+            void testConnection();
+          },
+          { once: true }
+        );
+      }
     }
+  } finally {
+    connectionCheckInFlight = false;
   }
 }
 
@@ -121,10 +140,10 @@ if (typeof window !== 'undefined') {
       { once: true }
     );
   } else {
-    void testConnection();
+    window.setTimeout(() => {
+      void testConnection();
+    }, 1200);
   }
-} else {
-  void testConnection();
 }
 
 export interface CloudStudioPrefs {

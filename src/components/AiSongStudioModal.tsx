@@ -169,7 +169,7 @@ export function AiSongStudioModal({
       </div>
 
       {/* Header */}
-      <div className="relative z-10 flex items-center justify-between gap-2.5 px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-main)]/80 backdrop-blur-2xl shrink-0">
+      <div className="relative z-10 flex items-center justify-between gap-2.5 px-4 py-3 border-b border-[var(--border-glass)] auv-glass-bar shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#8b5cf6] to-[#1ed760] text-[#04140a] flex items-center justify-center shrink-0 shadow-[0_8px_22px_rgba(139,92,246,0.32)]">
             <Wand2 className="w-5 h-5" />

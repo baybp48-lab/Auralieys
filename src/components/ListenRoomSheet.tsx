@@ -3,13 +3,16 @@ import {
   Check,
   Copy,
   Crown,
+  Loader2,
   Music2,
   Pause,
   Play,
   Radio,
+  Search,
   Send,
   Share2,
   Users,
+  X,
 } from 'lucide-react';
 import { formatTime } from '../data';
 import {
@@ -20,6 +23,7 @@ import {
   RoomSnapshot,
   RoomTrackSnapshot,
 } from '../services/listenRoomClient';
+import { searchOnlineSongs } from '../services/musicSearch';
 import { ZYNOVA_SHARED_APP_ORIGIN } from '../services/playlistShare';
 import { Track } from '../types';
 
@@ -34,7 +38,10 @@ interface ListenRoomSheetProps {
   isPlaying: boolean;
   currentTime: number;
   profileName: string;
+  localTracks?: Track[];
   onFollowRoomTrack: (track: RoomTrackSnapshot, posSec: number, isPlaying: boolean) => void;
+  onToggleRoomPlayback?: () => void;
+  onSelectAndBroadcastTrack?: (track: Track) => void;
   onBroadcastCurrentTrack: () => void;
   onSendMessage: (text: string, kind?: 'chat' | 'reaction') => Promise<boolean>;
   onToast: (msg: string) => void;
@@ -53,7 +60,10 @@ export function ListenRoomSheet({
   isPlaying,
   currentTime,
   profileName,
+  localTracks = [],
   onFollowRoomTrack,
+  onToggleRoomPlayback,
+  onSelectAndBroadcastTrack,
   onBroadcastCurrentTrack,
   onSendMessage,
   onToast,
@@ -63,6 +73,10 @@ export function ListenRoomSheet({
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
   const [livePosSec, setLivePosSec] = useState(0);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerResults, setPickerResults] = useState<Track[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const myId = listenRoomClient.getMemberId();
 
@@ -86,6 +100,39 @@ export function ListenRoomSheet({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [snapshot?.messages?.length]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const q = pickerQuery.trim();
+    if (!q) {
+      setPickerResults([]);
+      setPickerLoading(false);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPickerResults([]);
+      setPickerLoading(false);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setPickerLoading(true);
+      searchOnlineSongs(q, 10)
+        .then((res) => {
+          if (active) setPickerResults(res);
+        })
+        .catch(() => {
+          if (active) setPickerResults([]);
+        })
+        .finally(() => {
+          if (active) setPickerLoading(false);
+        });
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [pickerOpen, pickerQuery]);
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,6 +170,32 @@ export function ListenRoomSheet({
   const roomTrack = snapshot?.playback?.track || null;
   const members = snapshot?.members || [];
   const messages = snapshot?.messages || [];
+  const isPlayingRoomTrack = Boolean(roomTrack && currentTrack?.id === roomTrack.id && isPlaying);
+  const pickerLocalMatches = localTracks
+    .filter((t) => {
+      const q = pickerQuery.trim().toLowerCase();
+      if (!q) return true;
+      return t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q);
+    })
+    .slice(0, 8);
+  const pickerList = (() => {
+    const seen = new Set<string>();
+    const combined: Track[] = [];
+    const push = (t: Track) => {
+      const key = `${t.title.toLowerCase().trim()}::${t.artist.toLowerCase().trim()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      combined.push(t);
+    };
+    if (pickerQuery.trim() && pickerResults.length > 0) {
+      pickerResults.forEach(push);
+      pickerLocalMatches.forEach(push);
+    } else {
+      pickerLocalMatches.forEach(push);
+      pickerResults.forEach(push);
+    }
+    return combined.slice(0, 12);
+  })();
 
   const statusText =
     connStatus === 'connected'
@@ -134,7 +207,7 @@ export function ListenRoomSheet({
       : 'Terputus';
 
   return (
-    <div className="space-y-3.5 max-h-[76vh] flex flex-col">
+    <div className="space-y-3.5 max-h-[78vh] flex flex-col">
       {/* Header */}
       <div className="flex items-start justify-between gap-2">
         <div>
@@ -258,13 +331,24 @@ export function ListenRoomSheet({
             </div>
           </div>
           {roomTrack && (
-            <span className="w-7 h-7 rounded-full bg-[#1ed760]/15 text-[#1ed760] flex items-center justify-center shrink-0">
-              {snapshot?.playback?.isPlaying ? (
-                <Pause className="w-3.5 h-3.5 fill-current" />
+            <button
+              type="button"
+              onClick={() => {
+                if (isPlayingRoomTrack && onToggleRoomPlayback) {
+                  onToggleRoomPlayback();
+                } else {
+                  onFollowRoomTrack(roomTrack, livePosSec, true);
+                }
+              }}
+              aria-label={isPlayingRoomTrack ? 'Jeda lagu ruang' : 'Putar lagu ruang'}
+              className="tap-press w-9 h-9 rounded-full bg-[#1ed760] text-[#051b0c] flex items-center justify-center shrink-0 cursor-pointer shadow-md"
+            >
+              {isPlayingRoomTrack ? (
+                <Pause className="w-4 h-4 fill-current" />
               ) : (
-                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                <Play className="w-4 h-4 fill-current ml-0.5" />
               )}
-            </span>
+            </button>
           )}
         </div>
 
@@ -272,17 +356,11 @@ export function ListenRoomSheet({
           {roomTrack && (
             <button
               type="button"
-              onClick={() =>
-                onFollowRoomTrack(
-                  roomTrack,
-                  livePosSec,
-                  Boolean(snapshot?.playback?.isPlaying)
-                )
-              }
+              onClick={() => onFollowRoomTrack(roomTrack, livePosSec, true)}
               className="tap-press flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-full bg-[#1ed760] text-[#051b0c] text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
             >
               <Radio className="w-3.5 h-3.5" />
-              <span>Ikuti Lagu Ruang</span>
+              <span>{isPlayingRoomTrack ? 'Sinkron Ulang' : 'Putar Lagu Ruang'}</span>
             </button>
           )}
           <button
@@ -294,6 +372,20 @@ export function ListenRoomSheet({
             <Music2 className="w-3.5 h-3.5" />
             <span>{isPlaying ? 'Siarkan Lagu Saya' : 'Bagikan Lagu Ini'}</span>
           </button>
+          {onSelectAndBroadcastTrack && (
+            <button
+              type="button"
+              onClick={() => setPickerOpen((v) => !v)}
+              className={`tap-press px-2.5 py-2 rounded-full text-[10.5px] font-bold border cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                pickerOpen
+                  ? 'bg-[#1ed760]/18 text-[#1ed760] border-[#1ed760]/35'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+              }`}
+            >
+              <Search className="w-3 h-3" />
+              <span>Pilih Lagu</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleAutoSync}
@@ -306,12 +398,81 @@ export function ListenRoomSheet({
             Auto {autoSync ? 'ON' : 'OFF'}
           </button>
         </div>
+
+        {/* Inline Track Picker & Quick Online Search inside Room */}
+        {pickerOpen && onSelectAndBroadcastTrack && (
+          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+            <div className="flex items-center gap-2 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-xl px-2.5 py-1.5">
+              <Search className="w-3.5 h-3.5 text-[#1ed760] shrink-0" />
+              <input
+                type="text"
+                value={pickerQuery}
+                onChange={(e) => setPickerQuery(e.target.value)}
+                placeholder="Cari lagu online atau pilih dari pustaka..."
+                className="flex-1 min-w-0 bg-transparent border-none outline-none text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
+              {pickerLoading && <Loader2 className="w-3.5 h-3.5 text-[#1ed760] animate-spin shrink-0" />}
+              {pickerQuery && !pickerLoading && (
+                <button
+                  type="button"
+                  onClick={() => setPickerQuery('')}
+                  aria-label="Hapus pencarian ruang"
+                  className="text-[var(--text-secondary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="max-h-[150px] overflow-y-auto no-scrollbar space-y-1">
+              {pickerList.length === 0 ? (
+                <div className="text-center text-[11px] text-[var(--text-secondary)] py-3">
+                  {pickerLoading ? 'Mencari lagu...' : 'Ketik judul lagu untuk putar bersama'}
+                </div>
+              ) : (
+                pickerList.map((tr) => (
+                  <button
+                    key={tr.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectAndBroadcastTrack(tr);
+                      setPickerOpen(false);
+                      setPickerQuery('');
+                    }}
+                    className="tap-press w-full flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-white/[0.06] text-left cursor-pointer"
+                  >
+                    {tr.cover ? (
+                      <img
+                        src={tr.cover}
+                        alt={tr.title}
+                        referrerPolicy="no-referrer"
+                        className="w-8 h-8 rounded-lg object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-lg bg-[#1ed760]/18 text-[#1ed760] flex items-center justify-center shrink-0">
+                        <Music2 className="w-4 h-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                        {tr.title}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--text-secondary)] truncate">
+                        {tr.artist} · {formatTime(tr.duration)}
+                      </div>
+                    </div>
+                    <Play className="w-3.5 h-3.5 text-[#1ed760] fill-current shrink-0 mr-1" />
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Live Chat & Comments Feed */}
-      <div className="flex-1 min-h-[160px] max-h-[240px] overflow-y-auto no-scrollbar rounded-2xl bg-[var(--bg-main)] border border-[var(--border-subtle)] p-3 space-y-2">
+      <div className="flex-1 min-h-[140px] max-h-[220px] overflow-y-auto no-scrollbar rounded-2xl bg-[var(--bg-main)] border border-[var(--border-subtle)] p-3 space-y-2">
         {messages.length === 0 ? (
-          <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center px-4">
+          <div className="h-full min-h-[110px] flex flex-col items-center justify-center text-center px-4">
             <p className="text-xs font-semibold text-[var(--text-secondary)]">
               Belum ada obrolan di ruang {roomCode}
             </p>
